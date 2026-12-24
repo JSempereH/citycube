@@ -20,6 +20,7 @@ origin of every value kept.
 - **Landsat 8/9 and ECOSTRESS**: land surface temperature at about 100 m, less often.
 - **ERA5, CAMS and OpenAQ**: air temperature, modelled air quality and ground stations.
 - **Copernicus DEM**: elevation, slope and solar illumination.
+- **ESA WorldCover**: land cover, to compare temperatures by type of surface.
 
 ## What it does with them
 
@@ -36,6 +37,9 @@ origin of every value kept.
 - [Getting started](getting-started.md): install, credentials and a first map in ten minutes.
 - [Guides](guides.md): eight notebooks on real data, from a single map to districts and methane plumes.
 - [Limitations](limitations.md): what to know before relying on a result.
+
+Land surface temperature is not air temperature or the heat people feel: see
+[limitations](limitations.md) before reading a map as a heat risk map.
 
 A Sentinel-5P or CAMS column is not a surface concentration. citycube keeps
 them apart, and any conversion to a surface estimate is explicit and marked

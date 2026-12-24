@@ -11,8 +11,8 @@ For Sentinel-1 processing, pick one of four `sentinel1_backend` values:
 ```bash
 uv sync --extra sar                      # "snap" (the default) - needs SNAP's `gpt` on PATH
 uv sync --extra hyp3                     # "hyp3_rtc" - no SNAP/native deps, needs Earthdata credentials below
-uv sync --extra optical --extra landsat  # "pc_rtc" - Planetary Computer RTC COGs, no credentials, not yet validated on real scenes
-uv sync --extra s1ard                    # "s1ard" - confirmed broken, see docs/limitations.md; kept in case upstream fixes it
+uv sync --extra optical --extra landsat  # "pc_rtc" - Planetary Computer RTC COGs, no credentials
+uv sync --extra s1ard                    # "s1ard" - output cannot be read yet, see docs/limitations.md
 ```
 
 Other optional extras: `cloud` (Zarr output, needed by `citycube
@@ -24,9 +24,9 @@ executable on `PATH` - it builds its own GPT XML graph and never touches
 `pyroSAR`/`spatialist`. `"hyp3_rtc"` needs neither SNAP nor a local DEM: it
 submits the granule name to ASF HyP3 and processes entirely in the cloud,
 at the cost of HyP3 processing credits and queue time. `"s1ard"` (the
-`pyrosar`-based NRB processor) is confirmed broken end to end against a
-real scene as of `spatialist==0.20.1` (an upstream GDAL/`spatialist`
-type incompatibility) - `process_s1_ard` raises a `UserWarning` if used.
+`pyrosar`-based NRB processor) processes a scene with `spatialist>=0.20.3`,
+but its output cannot be read yet - `process_s1_ard` raises a `UserWarning`
+if used.
 
 ## `.env`
 

@@ -1,6 +1,6 @@
 # Roadmap and limitations
 
-Current state of `citycube` and `worker/`, as of 2026-10-08. This
+Current state of `citycube` and `worker/`, as of 2026-12-22. This
 page is kept up to date rather than appended to; the evidence behind each
 status (real runs, bugs found, decisions) is in the
 [change history](history.md). "Production ready" here means durable,
@@ -13,29 +13,31 @@ multi-tenant service (see `platform.md`).
 |---|---|---|
 | Sentinel-3 SLSTR LST | Validated on real data | Orientation, Bayesian cloud mask and handbook quality flags fixed and checked on real Berlin scenes; area gridding cross-checked against pyresample in the tests |
 | Sentinel-2 L2A (`cdse_safe`, `stac_cog`) and L1C | Validated on real data | COG reads match the SAFE bit for bit at 10 m; baseline-04.00 radiometric offset applied |
-| Sentinel-1 `snap` | Validated on one real scene | ~2.6 min and ~11 GB RAM per scene |
+| Sentinel-1 `snap` | Validated on one real scene | 2.6 min and ~11 GB RAM with SNAP's default heap; 8 min under a 9 GB cap with `-Xmx6G` on a busy machine. Polarizations checked against SNAP's band metadata |
 | Sentinel-1 `pc_rtc` | Validated on real data | Physically plausible backscatter per land cover |
 | Sentinel-1 `hyp3_rtc` | Unit-tested only | Never run against a real HyP3 submission |
-| Sentinel-1 `s1ard` | Broken | Bug in the external `spatialist` library; not fixable here |
+| Sentinel-1 `s1ard` | Broken | Processing works since `spatialist` 0.20.3 (real scene, 46 min, s1ard 2.14.0), but the single-scene mode writes `SAR/*_geo_<epsg>.data` per UTM zone and `read_s1_ard` expects `ARD/`: the reader is still to be written |
 | Sentinel-5P | Validated on real data | AOI crop, per-orbit de-duplication, gas follows the request |
 | Landsat 8/9, ECOSTRESS | Validated on real data | Authenticated reads with physically correct values |
 | Terrain (GLO-30) | Validated on real data | Mexico City run |
 | ERA5, CAMS, OpenAQ | Validated end to end | `scripts/smoke_e2e.py` |
 | Per-scene LST downscaling | Benchmarked on real data | 5 cities x 2 fortnights: ~2.8-3.2 K RMSE against 4.6 K for the no-skill reference (`downscaling.md`); the library stage also runs end to end in the `--full` canary |
-| `local_trees` downscaling (default) | Validated against Landsat once | Berlin, August 2026: lowest blocked-holdout RMSE (2.04 K); beats the repeated 1 km map on one of two same-morning Landsat scenes and ties on the other (`downscaling.md`) |
+| `local_trees` downscaling (default) | Validated against Landsat, small gain | 8 city-months, 12 scenes: 3.04 K RMSE against 3.11 K for the repeated 1 km map, correlation 0.63 against 0.54 (`../docs/downscaling.md`) |
+| Per-scene prediction intervals | Calibrated against Landsat, Sentinel-3 to 100 m | 90 % target: 90 % mean coverage, 74-99 % by scene, about +/-5.5 K |
+| Landsat sharpening to 30 m (`sharpen_landsat`) | Degradation test only | 13-20 % lower error than interpolation at 180-270 m; no real 30 m thermal measurement to compare with (`../docs/limitations.md`, `../docs/downscaling.md`) |
 | AOI coverage and Sentinel-3 clear-sky probe | Validated on real data | Berlin: kept scenes average 92 % usable cells against 45 % unprobed (notebook 02) |
 | Polygon AOIs and zonal statistics | Validated on real data | Official Berlin district boundaries (notebook 08) |
 | STARFM | Validated once on real data | Against an independent Landsat scene: 2.7 K RMSE at full resolution over a 31-day gap (`downscaling.md`) |
 | GWR | Real-data benchmark only | 10 % coverage under a blocked holdout (`downscaling.md`, Run 4) |
 | ESTARFM | Unit-tested only | No real-data run yet |
-| Conformal intervals | Not calibrated on real data | Empirical coverage 0.42-0.93 for a 0.90 target |
+| Pooled conformal intervals | Not calibrated on real data | Empirical coverage 0.42-0.93 for a 0.90 target |
 | Worker API, UI and container | Validated end to end | Real job submitted, run and downloaded, in a venv and in Docker; process isolation, cancellation, timeout and OOM handling tested with real child processes |
 | Guide notebooks | Executed on real data | Eight notebooks (01 to 08), all cells executed, outputs audited for errors and secrets (`guides.md`) |
 | Security review | Done (2026-10-09) | `bandit`, `pip-audit` (no known vulnerabilities in the pinned lock), `npm audit` (critical `maplibre-gl` advisory fixed; dev-server-only `vite` advisories remain), secret scan of the tree, notebook outputs and git history, malformed-input tests of the API |
 | Operations | In place | Retention, disk guard, `/health/ready` with live credential checks, per-job logs and metrics, daily canary, pinned container dependencies (`platform.md`, "Production operation") |
 
-Test suites: `citycube` 187 passed / 6 skipped (the skips need
-real local products or optional extras), `worker` 41 passed. Both use
+Test suites: `citycube` 228 passed / 6 skipped with every extra (the skips need
+real local products), `worker` 41 passed with the frontend built. Both use
 synthetic data and mocks; real-data checks are the manual scripts under
 `scripts/` and are not part of CI.
 
@@ -46,9 +48,9 @@ synthetic data and mocks; real-data checks are the manual scripts under
 - **Downscaling is validated for land-surface temperature only.** The
   models accept any `target`, but no other variable has a physical
   relation to the optical predictors that has been checked.
-- **Uncertainty intervals are not trustworthy yet**: conformal intervals
-  are calibrated on raw coarse residuals, which include each day's level
-  shift.
+- **Uncertainty intervals are wide and narrowly tested**: per-scene intervals
+  are about +/-5.5 K and measured only for Sentinel-3 to 100 m; pooled
+  conformal intervals are not calibrated.
 - **The benchmark is small**: five cities, two two-week periods. Cloudy
   seasons (Guadalajara and Lagos in August) gave too few clear daytime
   scenes to evaluate at all.
@@ -105,11 +107,10 @@ synthetic data and mocks; real-data checks are the manual scripts under
 
 ## Next steps, in priority order
 
-1. **Calibrate conformal intervals on scene-corrected residuals**, then
-   re-check coverage on the multi-city benchmark.
-2. **Validate `local_trees` more widely**: more same-morning Landsat
-   scenes, more cities and seasons; two scenes in one city are not enough
-   to call it a measured gain.
+1. **Make the 100 m map more accurate, not only better correlated**: the gain
+   in RMSE over the repeated 1 km map is 0.07 K over eight city-months.
+2. **Narrow the prediction intervals** and measure them for other models and
+   for Landsat at 30 m.
 3. **Run the unvalidated paths once against real data**: a real HyP3
    submission and `scripts/validate_estarfm_real_reference.py`. Decide on
    FSDAF only after ESTARFM's real behaviour is known.

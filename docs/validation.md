@@ -17,7 +17,7 @@ Real-product tests do not download files automatically:
 ```bash
 export CITYCUBE_RUN_INTEGRATION=1
 export SENTINEL1_GRD_TIF_PATH=/data/process_s1_grd_output_sigma0_tc.tif  # sentinel1_backend="snap" (default)
-export SENTINEL1_ARD_PATH=/data/s1ard/ARD/...                            # sentinel1_backend="s1ard" (confirmed broken, see docs/roadmap.md)
+export SENTINEL1_ARD_PATH=/data/s1ard/ARD/...                            # sentinel1_backend="s1ard" (confirmed broken, see dev/roadmap.md)
 export SENTINEL2_SAFE_PATH=/data/S2.SAFE
 export SENTINEL3_SAFE_PATH=/data/S3.SEN3
 export SENTINEL5P_PATH=/data/S5P_NO2.nc

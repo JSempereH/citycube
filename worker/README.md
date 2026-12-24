@@ -14,17 +14,11 @@ drivable via its bare HTTP API too, for scripts or automation.
 
 ### `s1ard`/pyroSAR is currently broken - use `sentinel1_backend="snap"` (the default)
 
-Confirmed against a real end-to-end run, not inferred: `s1ard` 2.13.1's own
-scene-registration step (`pyroSAR.Archive.insert()`) calls
-`spatialist.vector.Vector.reproject()`, which passes an `ogr.DataSource` to
-`gdal.VectorTranslate()` - two SWIG-wrapped Python types that represent the
-same underlying GDAL object but are not interchangeable (a known GDAL
-Python-binding gotcha; see the `gdal-dev` mailing list thread on
-`wrapper_GDALVectorTranslateDestName`). It fails with `TypeError: in method
-'wrapper_GDALVectorTranslateDestName', argument 2 of type
-'GDALDatasetShadow *'` before SNAP ever runs. This is a bug in `spatialist`,
-not in this worker or `citycube` - `process_s1_ard`/
-`sentinel1_backend="s1ard"` now raises a `UserWarning` pointing here.
+`s1ard` 2.14.0 with `spatialist` 0.20.3 processes a real scene (46 minutes),
+but in single-scene mode it writes `SAR/*_geo_<epsg>.data`, one folder per UTM
+zone, and `read_s1_ard` expects the NRB files of `ARD/`. Jobs with
+`sentinel1_backend="s1ard"` therefore fail when reading, and raise a
+`UserWarning` first. Older `spatialist` versions fail before SNAP runs.
 
 `sentinel1_backend="snap"` (`process_s1_grd`) is the default and does not
 go through `pyroSAR`/`spatialist` at all - it builds its own SNAP GPT XML

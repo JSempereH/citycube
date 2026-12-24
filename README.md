@@ -12,6 +12,10 @@ with Sentinel-2 (Sentinel-3 from 1 km to 100 m, Landsat from 100 m to 30 m)
 and summarises results per district. It runs
 as a Python library, a command line or a small web service.
 
+The temperature maps show surfaces (roofs, streets, tree tops), not air
+temperature or the heat people feel; see
+[limitations](docs/limitations.md).
+
 Documentation: [jsempereh.github.io/citycube](https://jsempereh.github.io/citycube/)
 
 ---

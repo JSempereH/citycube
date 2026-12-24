@@ -31,7 +31,7 @@ jobs:
         run: uv run ruff check .
 
       # Checked clean (0 errors across 46 source files) before making this
-      # blocking - see docs/roadmap.md. ignore_missing_imports is set in
+      # blocking - see dev/roadmap.md. ignore_missing_imports is set in
       # pyproject.toml's [tool.mypy] since optional extras (rasterio, scipy,
       # planetary_computer, eodag, ...) don't all ship type stubs.
       - name: Type check (mypy)

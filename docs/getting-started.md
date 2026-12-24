@@ -134,16 +134,18 @@ result.downscaled["lst_downscaled"]   # 100 m, one map per clear pass
 
 **Landsat at 30 m.** Landsat temperature is measured at about 100 m and
 delivered resampled to 30 m; `sharpen_landsat` restores the 30 m detail
-from Sentinel-2 (extras `optical`, `landsat` and `ml`):
+from Sentinel-2 (extras `optical`, `landsat` and `ml`). All of Berlin at 30 m
+took about 8 minutes and 6 GB of memory; use a smaller area on a smaller
+machine:
 
 ```python
-request = cc.AnalysisRequest.for_city(
+request_30m = cc.AnalysisRequest.for_city(
     cc.get_city("berlin"), "2026-08-01", "2026-09-20",
     sensors=("landsat", "sentinel2"), resolution_m=30,
 )
-request = dataclasses.replace(request, sentinel2_source="stac_cog", target_sensor="landsat")
-result = cc.AnalysisWorkflow(request).execute("output/berlin-30m")
-sharpened = cc.sharpen_landsat(result.predictors["landsat"], result.predictors["sentinel2"])
+request_30m = dataclasses.replace(request_30m, sentinel2_source="stac_cog", target_sensor="landsat")
+result_30m = cc.AnalysisWorkflow(request_30m).execute("output/berlin-30m")
+sharpened = cc.sharpen_landsat(result_30m.predictors["landsat"], result_30m.predictors["sentinel2"])
 ```
 
 ![Landsat as delivered and sharpened to 30 m with Sentinel-2](assets/figures/landsat_sharpened.png)
@@ -157,6 +159,23 @@ table.to_csv("districts.csv", index=False)
 ```
 
 ![Daytime surface temperature of each Berlin district relative to the city mean](assets/figures/08_districts.png)
+
+**Temperature by type of surface.** `load_land_cover` reads ESA WorldCover
+(extras `optical` and `landsat`) onto the same grid, to compare built-up
+areas, trees or water:
+
+```python
+land_cover = cc.load_land_cover(request.predictor_grid)
+table = cc.land_cover_statistics(result.downscaled["lst_downscaled"], land_cover, statistics=("count", "mean", "p90"))
+```
+
+Each cell takes its most common class, so street trees inside a built-up cell
+do not count as tree cover. Over Berlin on 14 August 2026 this gave a mean of
+32.6 degC for tree cover against 36.3 degC for built-up cells. Credit "ESA
+WorldCover project" (CC BY 4.0) if you publish it.
+
+These rank districts by surface temperature, which is not the same as the heat
+their residents feel ([limitations](limitations.md)).
 
 **Without writing code.** The worker is a small web service with a map to
 draw the area, a form for the dates and sensors, and a download button

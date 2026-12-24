@@ -135,6 +135,15 @@ Zarr store is never loaded whole. Available statistics:
 
 ![District means relative to the city mean, from notebook 08](assets/figures/08_districts.png)
 
+### Catalogue searches
+
+`execute()` keeps each catalogue search under `<output>/catalog/` and reuses it
+for 24 hours, so a rerun does not query the catalogues again. A period that
+ended less than a week ago is always searched, since new products may still
+arrive, and so is a search that returned nothing. Set
+`execute(..., catalog_cache_hours=0)` to search every time, for example after a
+provider reprocesses old data. `discover()` on its own does not cache.
+
 ### Storage: AOI subsets instead of raw archives
 
 `raw_retention` (default `"aoi_subset"`) controls what stays on disk. Each

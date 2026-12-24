@@ -9,3 +9,5 @@ documentation:
   the downscaling design, every benchmark run and its numbers.
 - [`history.md`](history.md): what each development pass found, fixed and
   decided, with the evidence.
+- [`improvement-review-2026-12.md`](improvement-review-2026-12.md): what related
+  tools do, where the time goes, and proposed improvements in order.

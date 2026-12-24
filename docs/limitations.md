@@ -4,6 +4,13 @@ What to know before relying on a result.
 
 ## Data
 
+- **Surface temperature is not the heat people feel.** Every temperature map
+  here is the temperature of roofs, streets and tree tops seen from above, not
+  of the air at head height, and not a measure of thermal comfort or exposure.
+  The two can diverge widely, especially by day
+  ([Zhan et al. 2025](https://arxiv.org/abs/2509.16568), preprint). Read maps
+  and district rankings as rankings of surface temperature, and do not use
+  them alone to decide where people are most at risk.
 - **Sentinel-3 starts in 2016** (Sentinel-3B in 2018) and Sentinel-2 L2A is
   complete from about 2018, so time series go back eight to ten summers.
   ESA has reprocessed the temperature product more than once: compare
@@ -15,20 +22,24 @@ What to know before relying on a result.
   measure the whole atmosphere; any conversion to ground level is a separate,
   explicit and labelled estimate.
 - **Sentinel-1**: the `pc_rtc` and `snap` backends are checked on real data;
-  `hyp3_rtc` has never run against a real submission and `s1ard` is broken
-  by a bug in an external library.
+  `hyp3_rtc` has never run against a real submission and `s1ard` is broken:
+  it processes a scene, but its output cannot be read yet.
 
 ## Downscaling
 
-- `local_trees` was checked against Landsat on two passes over one city:
-  better on one, level on the other. More cities and seasons are needed
-  before calling it a measured gain.
+- Against Landsat over eight city-months, the 100 m map had a higher
+  correlation than the repeated 1 km value (0.63 against 0.54) but only a
+  slightly lower error (3.04 against 3.11 K). Trust where it says it is
+  hotter more than by how much.
 - Sharpened Landsat at 30 m cannot be checked against a real 30 m thermal
   measurement; the degradation test shows it adds correct detail at 180 to
   270 m, and nothing can show more without a finer thermal sensor.
 - The 100 m maps inherit the timing of Sentinel-3 (about 10:00 local time by
   day) and the quality of the matched Sentinel-2 image.
-- Prediction intervals are not calibrated on real data yet.
+- Per-scene prediction intervals (`DownscaleSpec(intervals=True)`) are wide,
+  typically plus or minus 5.5 K for 90 %, and have only been measured for
+  Sentinel-3 to 100 m with `local_trees`. Pooled conformal intervals
+  (`fit_conformal_downscaler`) are not calibrated.
 
 ## Areas
 

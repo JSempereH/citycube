@@ -30,7 +30,7 @@ COPY worker/requirements.lock /app/worker/requirements.lock
 RUN pip install --no-cache-dir -r /app/worker/requirements.lock
 
 # citycube itself (this repo). Neither `s1ard` (Sentinel-1 ARD,
-# confirmed broken - see docs/roadmap.md) nor SNAP itself (a large Java
+# confirmed broken - see dev/roadmap.md) nor SNAP itself (a large Java
 # desktop application this Dockerfile does not attempt to bundle) is
 # installed here. `sentinel1_backend="snap"` (the default) needs a separate
 # image with SNAP's `gpt` on PATH; `sentinel1_backend="hyp3_rtc"` needs

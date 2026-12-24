@@ -477,7 +477,7 @@ ensembles. Run 2 below shows that conclusion did not survive more data.
 `BENCHMARK_START=2026-08-01`, `BENCHMARK_END=2026-08-27` (24 products/sensor,
 `max_workers=1` - this machine froze twice running two such live fetches
 concurrently at `max_workers=2`; serial processing is slower but safe, see
-`docs/history.md`). Fused cube: 24 real coarse observations, 664 validation
+`dev/history.md`). Fused cube: 24 real coarse observations, 664 validation
 pixels:
 
 | Model | RMSE (K) | MAE (K) | Bias (K) | Correlation | Coverage |
@@ -706,3 +706,41 @@ the same filter.
    cross-validation demonstrates improvement over guarded IDW.
 6. Evaluate a deep model only after the baselines and uncertainty protocol are
    stable.
+
+## Multi-city validation and interval calibration (December 2026)
+
+`scripts/validate_multicity_landsat.py`: 8 city-months (Berlin April and
+August, Madrid July, Athens July, Warsaw August, Guadalajara April, Mexico
+City March, Nairobi February 2026), up to 12 daytime Sentinel-3 scenes each,
+12 same-morning Landsat scenes in total, atpk correction, terrain predictors.
+Holdout: two complementary checkerboards of 5 km blocks, per scene.
+
+Blocked-holdout RMSE at 1 km (K):
+
+| Case | linear: indices / bands / both | local_trees: indices / bands / both |
+|---|---|---|
+| Athens | 1.66 / 1.41 / 2.00 | 1.31 / 1.33 / 1.33 |
+| Berlin, April | 2.21 / 2.02 / 2.97 | 2.12 / 2.00 / 2.01 |
+| Berlin, August | 2.32 / 2.33 / 2.33 | 2.20 / 2.18 / 2.17 |
+| Guadalajara | 2.55 / 2.45 / 2.48 | 2.49 / 2.48 / 2.45 |
+| Madrid | 2.11 / 2.07 / 2.14 | 1.93 / 1.94 / 1.92 |
+| Mexico City | 1.08 / 1.13 / 1.27 | 1.07 / 1.06 / 1.07 |
+| Nairobi | 2.39 / 2.40 / 2.49 | 2.40 / 2.39 / 2.36 |
+| Warsaw | 1.93 / 1.92 / 1.98 | 1.93 / 1.99 / 1.94 |
+
+Against Landsat (`local_trees`, indices): 3.04 K RMSE against 3.11 K for the
+repeated 1 km value, mean of cases (worse only in Guadalajara); correlation
+0.63 against 0.54, mean of scenes (better on 11 of 12). Raw bands as
+predictors changed neither result, so the default predictors stay. Linear
+with indices and bands together is unstable (8.1 K in Berlin, April).
+
+Intervals: the 90th percentile of the hidden-block errors covers 90 % at 1 km
+(calibrated on one checkerboard, scored on the other) but only about 73 % of
+100 m cells against Landsat (80 % after removing each scene's bias). Widened
+by 1.7 the shipped implementation covers 90 % on average, 74 to 99 % by
+scene, median half-width 5.5 K. Leaving one city out to fit the factor gave
+1.61 to 1.82 and 89 % mean coverage (71 to 100 % by scene).
+
+Limits: 12 Landsat scenes, one or a few per city; Landsat is itself a
+retrieval at about 100 m, and its difference from Sentinel-3 includes sensor,
+viewing angle and minutes of time.
