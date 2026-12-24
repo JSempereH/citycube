@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import shutil
 import threading
 from typing import Any, Hashable, Literal
+import uuid
 
 import numpy as np
 import xarray as xr
@@ -52,14 +55,28 @@ def netcdf_safe(dataset: xr.Dataset) -> xr.Dataset:
     return safe
 
 
+def _sibling(path: Path, kind: str) -> Path:
+    return path.with_name(f".{path.name}.{uuid.uuid4().hex}.{kind}")
+
+
 def write_netcdf(dataset: xr.Dataset, path: str | Path) -> Path:
-    """Write a cube to NetCDF, coercing attributes NetCDF cannot hold (see ``netcdf_safe``)."""
+    """Write a cube to NetCDF, coercing attributes NetCDF cannot hold (see ``netcdf_safe``).
+
+    The file is written next to ``path`` and moved into place, so a dataset
+    opened lazily from ``path`` can be written back to it and a failed write
+    leaves the previous file.
+    """
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     safe = netcdf_safe(dataset)
-    with NETCDF_LOCK:
-        safe.to_netcdf(path, encoding=_datetime_encoding(safe))
+    partial = _sibling(path, "part")
+    try:
+        with NETCDF_LOCK:
+            safe.to_netcdf(partial, encoding=_datetime_encoding(safe))
+        partial.replace(path)
+    finally:
+        partial.unlink(missing_ok=True)
     return path
 
 
@@ -95,7 +112,14 @@ def write_zarr(
     mode: Literal["w", "w-", "a", "a-", "r+", "r"] = "w",
     consolidated: bool = False,
 ) -> None:
-    """Write a cube to a local or fsspec-backed Zarr store."""
+    """Write a cube to a local or fsspec-backed Zarr store.
+
+    Overwriting an existing local store (``mode="w"``) writes the new one
+    beside it and then swaps them. Writing in place cleared the store first,
+    which destroyed the data of a dataset opened lazily from that same store
+    (``result.save`` into the directory ``execute`` wrote to). Remote stores
+    are still written in place.
+    """
 
     try:
         import zarr  # type: ignore[import-not-found]  # noqa: F401
@@ -109,11 +133,44 @@ def write_zarr(
         dataset = dataset.copy()
         for name in encoding:
             dataset[name].encoding = {}
-    dataset.to_zarr(store, mode=mode, consolidated=consolidated, zarr_format=2, encoding=encoding)
+
+    def write(target: Any) -> None:
+        dataset.to_zarr(target, mode=mode, consolidated=consolidated, zarr_format=2, encoding=encoding)
+
+    if mode != "w" or not _is_local_zarr(store):
+        write(store)
+        return
+    path = Path(store).resolve()
+    new, old = _sibling(path, "writing"), _sibling(path, "old")
+    try:
+        write(new)
+        path.replace(old)
+        try:
+            new.replace(path)
+        except BaseException:
+            old.replace(path)
+            raise
+        # Only once the new store is in place: until then this is the only copy.
+        shutil.rmtree(old, ignore_errors=True)
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
 
 
-def open_zarr(store: str | Path, *, chunks: str = "auto") -> xr.Dataset:
-    """Open a Zarr cube lazily when Dask is available."""
+def _is_local_zarr(store: object) -> bool:
+    """Whether ``store`` is an existing Zarr group on the local file system."""
+
+    if not isinstance(store, (str, os.PathLike)) or "://" in str(store):
+        return False
+    path = Path(store)
+    return (path / ".zgroup").is_file() or (path / "zarr.json").is_file()
+
+
+def open_zarr(store: str | Path, *, chunks: str | None = "auto") -> xr.Dataset:
+    """Open a Zarr cube lazily when Dask is available.
+
+    ``chunks=None`` reads without Dask: a variable is loaded when its values
+    are first used, and reductions over all its axes (``median``) work.
+    """
 
     try:
         import zarr  # type: ignore[import-not-found]  # noqa: F401

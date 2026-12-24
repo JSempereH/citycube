@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 from typing import Any, Mapping, Protocol
+import zipfile
 
 import xarray as xr
 
@@ -188,6 +189,27 @@ def forecast_to_time(dataset: xr.Dataset) -> xr.Dataset:
     stacked = stacked.drop_vars(["step", "forecast_period", "forecast_reference_time"])
     stacked = stacked.assign_coords(time=("step", valid.values.reshape(-1))).swap_dims(step="time")
     return stacked.drop_duplicates("time", keep="first").sortby("time").transpose("time", ...)
+
+
+def netcdf_members(path: str | Path) -> list[Path]:
+    """The NetCDF files of a CDS/ADS response: ``path`` itself, or a zip's members extracted next to it.
+
+    The services may answer with a zip whatever the name or requested format.
+    """
+
+    path = Path(path)
+    if not zipfile.is_zipfile(path):
+        return [path]
+    extracted = []
+    with zipfile.ZipFile(path) as archive:
+        for member in sorted(archive.namelist()):
+            if member.lower().endswith((".nc", ".netcdf")):
+                target = path.with_name(f"{path.stem}__{Path(member).name}")
+                target.write_bytes(archive.read(member))
+                extracted.append(target)
+    if not extracted:
+        raise AuxiliaryProviderError(f"No NetCDF file in {path}")
+    return extracted
 
 
 def open_gridded_dataset(

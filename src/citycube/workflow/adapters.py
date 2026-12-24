@@ -26,6 +26,7 @@ import xarray as xr
 
 from ..cache import AssetCache
 from ..catalog import ProductRef, filter_overpass
+from ..config import AOI
 from ..cube import AnalysisGrid
 from ..download import CDSEDownloader
 from ..harmonization.spatial import harmonize_spatial
@@ -47,6 +48,7 @@ from ..sensors.sentinel3.catalog import CDSECatalog, ProductQuery
 from ..sensors.sentinel3.georeference import grid_l2_lst
 from ..sensors.sentinel3.processing import apply_quality_mask, to_celsius
 from ..sensors.sentinel3.reader import SLSTR_LST_FILES, SLSTR_PROBE_FILES, aoi_clear_fraction, read_l2_lst, subset_clear_fraction
+from ..sensors.terrain import grid_lonlat_bounds
 from ..storage import NETCDF_LOCK, netcdf_safe
 from ..sensors.sentinel5p import Sentinel5PCatalog, Sentinel5PReadConfig, grid_s5p, read_s5p_l2
 
@@ -192,6 +194,7 @@ class AcquisitionContext:
     # Products a cloud probe found too cloudy over the AOI to download.
     probed_out: list[dict[str, object]] = field(default_factory=list)
     _failures_lock: Lock = field(default_factory=Lock, repr=False)
+    _progress_lock: Lock = field(default_factory=Lock, repr=False)
 
     @property
     def downloader(self) -> CDSEDownloader:
@@ -224,23 +227,30 @@ class AcquisitionContext:
         another sensor becoming the fusion target).
         """
 
+        done = 0
+
         def guarded(reference: ProductRef) -> T | None:
+            nonlocal done
             try:
-                return function(reference)
+                result = function(reference)
             except Exception as exc:
                 if self.request.on_product_error == "raise":
                     raise
                 logger.warning("Skipping %s product %s: %s", sensor, reference.name, exc, exc_info=True)
                 with self._failures_lock:
                     self.failures.append({"sensor": sensor, "product": reference.name, "error": f"{type(exc).__name__}: {exc}"})
-                return None
+                result = None
+            # Counted and reported under one lock, so parallel workers report in order.
+            with self._progress_lock:
+                done += 1
+                self.report(sensor, done, len(references))
+            return result
 
         if parallel and self.max_workers > 1 and len(references) > 1:
             with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
                 results = list(executor.map(guarded, references))
         else:
             results = [guarded(reference) for reference in references]
-        self.report(sensor, len(results), len(references))
         kept = [result for result in results if result is not None]
         if references and not kept:
             errors = "; ".join(f"{item['product']}: {item['error']}" for item in self.failures if item["sensor"] == sensor)
@@ -337,14 +347,18 @@ class Sentinel1Adapter:
                 return sentinel1_indices(read_s1_rtc(process_s1_rtc(reference.name, processed).output_path))
 
             return concat_time(context.map_products(self.name, references, hyp3, parallel=False))
-        reader = read_s1_ard if backend == "s1ard" else read_s1_grd
+        target_grid = context.request.predictor_grid or context.request.grid
+        # The grid's corners reach past the AOI's longitude/latitude box.
+        area = AOI(*grid_lonlat_bounds(target_grid)) if target_grid is not None else context.request.aoi
 
         # Serial: each local SNAP/s1ard run needs ~11 GB of RAM.
         def local(reference: ProductRef) -> xr.Dataset:
             archive = context.downloader.download(reference, context.output_dir / "downloads" / self.name)
             extracted = context.extract(self.name, archive)
             result = process_s1(extracted, processed, backend=backend, gpt=context.gpt)
-            return sentinel1_indices(reader(result.output_path))
+            if backend == "s1ard":
+                return sentinel1_indices(read_s1_ard(result.output_path))
+            return sentinel1_indices(read_s1_grd(result.output_path, aoi=area))
 
         return concat_time(context.map_products(self.name, references, local, parallel=False))
 

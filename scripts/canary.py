@@ -15,7 +15,8 @@ and exits non-zero on any failure, so cron (MAILTO) or a systemd timer
    worked and the sky did not cooperate. Observed cells that are neither
    valid nor flagged mean a reader regression and fail the run;
 3. with --full, also Sentinel-2 L2A COGs read in place (Planetary Computer)
-   and per-scene linear downscaling onto a 100 m grid.
+   and per-scene linear downscaling onto a 100 m grid. Skipped, not failed,
+   when every Sentinel-2 scene of the period is too cloudy.
 
 Each run appends one JSON line to output/canary/history.jsonl. Work files go
 to a temporary directory that is always removed.
@@ -35,6 +36,7 @@ attempts) so a stalled provider fails the check instead of hanging it;
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 import json
 import logging
@@ -83,6 +85,18 @@ def build_request(full: bool) -> AnalysisRequest:
     )
 
 
+def too_cloudy_for_sentinel2() -> bool:
+    """Whether the catalogue has Sentinel-2 scenes, but none under the cloud limit.
+
+    An empty catalogue is not "too cloudy": it is left to fail the run.
+    """
+
+    request = replace(build_request(True), sensors=("sentinel2",), downscale=None)
+    if AnalysisWorkflow(request).discover()["sentinel2"]:
+        return False
+    return bool(AnalysisWorkflow(replace(request, s2_cloud_cover_max=100)).discover()["sentinel2"])
+
+
 def run(full: bool) -> dict:
     record: dict = {"started_at": datetime.now(timezone.utc).isoformat(), "full": full, "software": build_info(), "checks": {}}
     started = time.monotonic()
@@ -93,6 +107,10 @@ def run(full: bool) -> dict:
     if failed:
         record["error"] = f"credentials failed: {', '.join(failed)}"
         return record
+
+    if full and too_cloudy_for_sentinel2():
+        record["checks"]["downscaling"] = "skipped: every Sentinel-2 scene of the period is too cloudy"
+        full = False
 
     with tempfile.TemporaryDirectory(prefix="sentinel-canary-") as work:
         result = AnalysisWorkflow(build_request(full)).execute(work)

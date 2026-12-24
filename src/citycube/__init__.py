@@ -6,7 +6,7 @@ from .atmosphere import ColumnToSurfaceConfig, column_to_surface_estimate
 from .cities import CitySpec, get_city, list_cities
 from .config import AOI, ClientConfig
 from .cube import AnalysisGrid, CubeValidationError, GridSpec, projected_bounds, tag_cube, utm_crs, validate_cube, validate_observation_set
-from .zones import DEFAULT_ZONAL_STATISTICS, ZONAL_STATISTICS, ZoneSet, aoi_mask, clip_to_aoi, zonal_statistics
+from .zones import DEFAULT_ZONAL_STATISTICS, ZONAL_STATISTICS, ZoneSet, aoi_mask, clip_to_aoi, land_cover_statistics, zonal_statistics
 from .downscale import (atpk_residual_field, block_aggregate, sharpen_landsat, CoarseConsistentDownscaler, DownscaleSpec, LocalWindowDownscaler, downscale_per_scene, fit_local_window_downscaler, ConformalDownscaler, ensemble_spread, fit_conformal_downscaler, GWRDownscaler, LinearDownscaler, RandomForestDownscaler,
                         SklearnDownscaler, XGBoostDownscaler, fit_sklearn_downscaler, fit_coarse_consistent_gwr_downscaler,
                         fit_coarse_consistent_linear_downscaler, fit_coarse_consistent_random_forest_downscaler,
@@ -38,6 +38,7 @@ from .sensors.sentinel1 import (
     sentinel1_indices,
 )
 from .sensors.cog import read_cog_to_grid
+from .sensors.landcover import WORLDCOVER_CLASSES, load_land_cover
 from .sensors.ecostress import EcostressCatalog, read_ecostress_lst
 from .sensors.landsat import LandsatCatalog, read_landsat_lst
 from .sensors.sentinel2 import (
@@ -102,6 +103,9 @@ __all__ = [
     "aoi_mask",
     "clip_to_aoi",
     "zonal_statistics",
+    "land_cover_statistics",
+    "load_land_cover",
+    "WORLDCOVER_CLASSES",
     "downscale_per_scene",
     "fit_local_window_downscaler",
     "atpk_residual_field",

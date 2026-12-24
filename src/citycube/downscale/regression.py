@@ -89,6 +89,16 @@ class LinearDownscaler:
         return result
 
 
+def predict_complete_rows(model: Any, table: np.ndarray, dtype: Any = np.float64) -> tuple[np.ndarray, np.ndarray]:
+    """Predictions for a (..., variable) table, NaN where a predictor is missing, and where none is."""
+
+    finite = np.isfinite(table).all(axis=-1)
+    values = np.full(finite.shape, np.nan, dtype=dtype)
+    if finite.any():  # scikit-learn and XGBoost reject an empty table
+        values[finite] = model.predict(table[finite])
+    return values, finite
+
+
 @dataclass
 class SklearnDownscaler:
     """Downscaler around any fitted estimator exposing predict(X).
@@ -109,9 +119,7 @@ class SklearnDownscaler:
         variables = xr.Dataset({name: predictors[name] for name in self.predictor_names}).to_array("variable")
         dims = tuple(dim for dim in variables.dims if dim != "variable")
         table = variables.transpose(*dims, "variable").values
-        finite = np.isfinite(table).all(axis=-1)
-        prediction_values = np.full(finite.shape, np.nan, dtype=np.float32)
-        prediction_values[finite] = self.model.predict(table[finite])
+        prediction_values, finite = predict_complete_rows(self.model, table, np.float32)
         prediction = xr.DataArray(prediction_values, dims=dims, coords={dim: predictors[dim] for dim in dims}, name="lst_downscaled")
         support = xr.DataArray(finite, dims=dims, coords=prediction.coords, name="downscaled_support")
         result = xr.Dataset({

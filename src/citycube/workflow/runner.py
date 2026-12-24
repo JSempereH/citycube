@@ -7,9 +7,10 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from threading import Lock
 
+import numpy as np
 import xarray as xr
 
-from ..cube import validate_cube
+from ..cube import validate_cube, with_variable_crs
 from ..catalog import annotate_aoi_coverage, filter_overpass, select_product_refs
 from ..cache import AssetCache
 from ..config import ClientConfig
@@ -24,10 +25,11 @@ from ..sensors.sentinel5p import grid_s5p
 from ..harmonization.spatial import harmonize_spatial
 from ..sensors.terrain import terrain_predictors, terrain_static
 from ..providers import AUXILIARY_PROVIDER_FACTORIES, AuxiliarySpec, OpenAQInterpolationConfig, OpenAQProvider
+from .catalog_cache import DEFAULT_MAX_AGE_HOURS, cached_search
 from .adapters import SENSOR_ADAPTERS, AcquisitionContext, combine_sentinel3, mosaic_temporal_tiles, to_grid
 from .limits import DEFAULT_REQUEST_LIMITS, RequestLimits, check_request
 from .plan import WorkflowPlan, build_plan
-from .request import OVERPASS_SENSORS, AnalysisRequest
+from .request import OVERPASS_SENSORS, AnalysisRequest, _as_instant
 from .result import AnalysisResult
 
 # Catalogue searches return results in date order, but products are ranked
@@ -58,12 +60,16 @@ class AnalysisWorkflow:
 
         return self._plan
 
-    def discover(self) -> dict[str, list]:
+    def discover(self, *, cache_dir: str | Path | None = None, cache_max_age_hours: float = DEFAULT_MAX_AGE_HOURS) -> dict[str, list]:
         """Discover and rank products for every requested sensor.
 
         ``thermal_overpass`` is applied before ranking, so a day-only request
         keeps the best daytime products rather than losing slots (and
         downloads) to night passes.
+
+        With ``cache_dir`` catalogue results are stored there and reused for
+        ``cache_max_age_hours``, except for periods that ended in the last
+        week (see ``catalog_cache``). Without it every call searches.
         """
 
         limit = self.request.max_products_per_sensor
@@ -72,7 +78,11 @@ class AnalysisWorkflow:
         longitude = (aoi.west + aoi.east) / 2
         discovered = {}
         for sensor in self.request.sensors:
-            products = SENSOR_ADAPTERS[sensor].search(self.request, limit=scan_limit)
+            def search(sensor: str = sensor) -> list:
+                return SENSOR_ADAPTERS[sensor].search(self.request, limit=scan_limit)
+
+            products = search() if cache_dir is None else cached_search(
+                cache_dir, sensor, self.request, scan_limit, search, max_age_hours=cache_max_age_hours)
             if sensor in OVERPASS_SENSORS:
                 products = filter_overpass(products, longitude=longitude, overpass=self.request.thermal_overpass)
             # Granule-wide cloud cover says nothing about how much of the AOI
@@ -113,11 +123,26 @@ class AnalysisWorkflow:
                 spec,
                 output_dir / spec.provider,
             )
-            dataset = provider.open(artifact.path, dataset=artifact.dataset)
+            dataset = self._within_period(provider.open(artifact.path, dataset=artifact.dataset))
             dataset.attrs["auxiliary_artifact_path"] = str(artifact.path)
             dataset.attrs["auxiliary_manifest_path"] = str(artifact.manifest_path)
             result[spec.provider] = dataset
         return result
+
+    def _within_period(self, dataset: xr.Dataset) -> xr.Dataset:
+        """Drop time steps outside the request.
+
+        CDS selects years, months and days independently, so 30 January to 2
+        February also returns 1-2 January and 30-31 January of each month.
+        """
+
+        if "time" not in dataset.dims or dataset.attrs.get("analysis_shape") == "station_table":
+            return dataset
+        times = dataset.time.values.astype("datetime64[us]")
+        start = np.datetime64(_as_instant(self.request.start).replace(tzinfo=None))
+        end = np.datetime64(_as_instant(self.request.end, end_of_day=True).replace(tzinfo=None))
+        inside = (times >= start) & (times <= end)
+        return dataset.isel(time=np.flatnonzero(inside)) if inside.any() else dataset
 
     def run(
         self,
@@ -258,6 +283,7 @@ class AnalysisWorkflow:
                 terrain=terrain,
                 model_options=spec.model_options,
                 correction=spec.correction,
+                intervals=spec.intervals,
                 mask_unobserved=spec.mask_unobserved,
                 store=downscale_store,
                 domain=aoi_mask(predictors[spec.predictor_sensor], self.request.aoi) if self.request.aoi.has_geometry else None,
@@ -265,6 +291,9 @@ class AnalysisWorkflow:
             provenance["downscaling"] = {
                 key: downscaled.attrs[f"downscaling_{key}"] for key in ("protocol", "model", "predictors", "scenes", "skipped_scenes")
             }
+        merged = with_variable_crs(merged)
+        prepared = {sensor: with_variable_crs(dataset) for sensor, dataset in prepared.items()}
+        predictors = {sensor: prepared[sensor] for sensor in predictors}
         return AnalysisResult(
             cube=merged,
             plan=self._plan,
@@ -302,13 +331,16 @@ class AnalysisWorkflow:
         max_workers: int = 1,
         progress: Callable[[str, int, int], None] | None = None,
         limits: RequestLimits | None = DEFAULT_REQUEST_LIMITS,
+        catalog_cache_hours: float = DEFAULT_MAX_AGE_HOURS,
     ) -> AnalysisResult:
         """Discover, download, preprocess and fuse the requested sensors.
 
         The request is first checked against ``limits`` (``None`` disables
         the check) so an oversized request fails before any download.
         Products that fail under ``on_product_error="skip"`` are listed in
-        ``result.provenance["failed_products"]``.
+        ``result.provenance["failed_products"]``. Catalogue searches are kept
+        under ``output_dir/catalog`` for ``catalog_cache_hours`` (0 searches
+        every time).
         """
 
         if max_workers < 1:
@@ -344,7 +376,8 @@ class AnalysisWorkflow:
         # surface after every satellite product had been downloaded.
         auxiliary = self.acquire_auxiliary(output_dir / "auxiliary")
         prepared: dict[str, xr.Dataset] = {}
-        for sensor, references in self.discover().items():
+        discovered = self.discover(cache_dir=output_dir / "catalog", cache_max_age_hours=catalog_cache_hours)
+        for sensor, references in discovered.items():
             unique_references = list({reference.product_id: reference for reference in references}.values())
             if not unique_references:
                 logger.warning("%s: no products found for this AOI and period", sensor)

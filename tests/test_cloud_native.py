@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
 
 import numpy as np
 import pytest
@@ -80,6 +81,26 @@ def test_read_s2_l2a_cog_trusts_published_scale_offset_and_marks_outside_footpri
     assert cube["B04"].isel(time=0, y=0, x=0).item() == pytest.approx(0.1, abs=1e-6)
     assert np.isnan(cube["B04"].isel(time=0, y=1, x=1).item())
     assert not bool(cube["valid_mask"].isel(time=0, y=1, x=1).item())
+
+
+def test_read_s2_l2a_cog_reads_bands_in_parallel_and_keeps_their_names(monkeypatch):
+    from citycube.sensors import cog
+
+    bands = ("B02", "B03", "B04", "SCL")
+    grid = _grid()
+    # Every read waits for all the others: a serial reader breaks the barrier.
+    barrier = threading.Barrier(len(bands), timeout=10)
+
+    def fake_read(href, grid, **kwargs):
+        barrier.wait()
+        value = 4 if href == "SCL" else int(href[1:]) * 1000
+        return np.full((grid.height, grid.width), value, dtype=np.float32)
+
+    monkeypatch.setattr(cog, "read_cog_to_grid", fake_read)
+    cube = read_s2_l2a_cog(_product({band: {"href": band} for band in bands}), grid, bands=bands)
+
+    assert list(cube.data_vars)[: len(bands)] == list(bands)
+    assert cube["B02"].values[0, 0, 0] < cube["B03"].values[0, 0, 0] < cube["B04"].values[0, 0, 0]
 
 
 def test_read_s1_rtc_cog_averages_linear_power_and_masks_nodata(tmp_path):

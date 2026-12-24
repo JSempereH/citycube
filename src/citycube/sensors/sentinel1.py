@@ -12,13 +12,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 import configparser
+import math
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import warnings
-from typing import Any
+from typing import Any, Literal
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -334,23 +335,18 @@ def process_s1_ard(
 ) -> Sentinel1ProcessingResult:
     """Run the s1ard CLI to create a Sentinel-1 NRB/gamma0 product.
 
-    Known broken as of s1ard 2.13.1 + spatialist 0.20.1: `pyroSAR.Archive.insert()`
-    (called internally by s1ard's own scene-registration step) passes an
-    `ogr.DataSource` where `gdal.VectorTranslate()` expects a `gdal.Dataset` -
-    two incompatible SWIG-wrapped types despite representing the same
-    underlying object, a known GDAL Python-binding gotcha (see the
-    gdal-dev mailing list thread on `wrapper_GDALVectorTranslateDestName`).
-    Confirmed against a real run, not inferred: `TypeError: in method
-    'wrapper_GDALVectorTranslateDestName', argument 2 of type
-    'GDALDatasetShadow *'`. This is a bug in `spatialist`, not something
-    fixable from here - use `process_s1_grd` (`backend="snap"`, the
-    default) instead until upstream fixes it.
+    The processing works but its output cannot be read yet. For a single
+    scene s1ard writes ``SAR/<scene>/*_geo_<epsg>.data/Gamma0_VV.img``, one
+    folder per UTM zone, while ``read_s1_ard`` expects the NRB files of
+    ``ARD/``, which this mode does not produce. Checked with s1ard 2.14.0 and
+    spatialist 0.20.3 on a real scene (46 minutes); spatialist 0.20.1 failed
+    earlier, on a GDAL type error it has since fixed. Use ``process_s1_grd``
+    (``backend="snap"``, the default) instead.
     """
 
     warnings.warn(
-        "process_s1_ard (s1ard/pyroSAR backend) is known broken against "
-        "s1ard>=2.13 + current GDAL builds - see this function's docstring. "
-        "Use backend='snap' (process_s1_grd, now the default) instead.",
+        "process_s1_ard (s1ard/pyroSAR backend) produces output that read_s1_ard cannot "
+        "read yet - see this function's docstring. Use backend='snap' (the default) instead.",
         stacklevel=2,
     )
     config = config or S1ARDProcessingConfig()
@@ -487,6 +483,60 @@ def _band_polarization(description: str | None, fallback: str) -> str:
     return match.group(1).upper() if match else fallback
 
 
+def _aoi_window(source: Any, aoi: AOI, margin: int = 5) -> Any:
+    """Window of an open raster covering ``aoi`` and ``margin`` more pixels on each side."""
+
+    from rasterio.warp import transform_bounds
+    from rasterio.windows import Window, from_bounds
+
+    west, south, east, north = transform_bounds("EPSG:4326", source.crs, aoi.west, aoi.south, aoi.east, aoi.north)
+    exact = from_bounds(west, south, east, north, source.transform)
+    left, top = max(0, math.floor(exact.col_off) - margin), max(0, math.floor(exact.row_off) - margin)
+    right = min(source.width, math.ceil(exact.col_off + exact.width) + margin)
+    bottom = min(source.height, math.ceil(exact.row_off + exact.height) + margin)
+    if right <= left or bottom <= top:
+        raise ValueError(f"{source.name} does not cover the AOI")
+    return Window(left, top, right - left, bottom - top)
+
+
+def _snap_bands(path: Path) -> list[tuple[str, float | None]]:
+    """Name and no-data value of each band of a GeoTIFF written by SNAP, in file order.
+
+    SNAP leaves the standard GeoTIFF fields blank and keeps both in BEAM-DIMAP
+    XML under the private TIFF tag 65000, which GDAL ignores. Empty for files
+    without it.
+    """
+
+    with path.open("rb") as handle:
+        header = handle.read(16)
+        order: Literal["little", "big"] = "little" if header[:2] == b"II" else "big"
+
+        def number(data: bytes) -> int:
+            return int.from_bytes(data, order)
+
+        big = number(header[2:4]) == 43
+        count_size, entry_size, value_size = (8, 20, 8) if big else (2, 12, 4)
+        handle.seek(number(header[8:16] if big else header[4:8]))
+        entries = handle.read(number(handle.read(count_size)) * entry_size)
+        for start in range(0, len(entries), entry_size):
+            entry = entries[start:start + entry_size]
+            if number(entry[:2]) == 65000:
+                length = number(entry[4:4 + value_size])
+                handle.seek(number(entry[4 + value_size:]))
+                xml = handle.read(length).rstrip(b"\0")
+                break
+        else:
+            return []
+    try:
+        bands = sorted(ET.fromstring(xml).iter("Spectral_Band_Info"), key=lambda band: int(band.findtext("BAND_INDEX", "")))
+        return [
+            (band.findtext("BAND_NAME", ""), float(band.findtext("NO_DATA_VALUE", "")) if band.findtext("NO_DATA_VALUE_USED") == "true" else None)
+            for band in bands
+        ]
+    except (ET.ParseError, ValueError):
+        return []
+
+
 def _observation_time(path: Path, configured: str | np.datetime64 | None) -> np.datetime64:
     if configured is not None:
         return np.datetime64(configured, "ns")
@@ -505,8 +555,12 @@ def read_s1_grd(
     path: str | Path,
     *,
     config: Sentinel1ReadConfig | None = None,
+    aoi: AOI | None = None,
 ) -> xr.Dataset:
     """Read a SNAP terrain-corrected sigma0 GeoTIFF into the common cube form.
+
+    With ``aoi`` only the part of the scene around it is read: a whole scene
+    at 20 m has 250 million cells and needs over 10 GB of memory.
 
     This function intentionally rejects SAFE/ZIP inputs. Reading raw GRD DN
     values as geospatial backscatter would skip orbit, calibration and terrain
@@ -519,17 +573,27 @@ def read_s1_grd(
     config = config or Sentinel1ReadConfig()
     rasterio = _require_rasterio()
     with rasterio.open(path) as source:
-        transform = source.transform
         crs = source.crs
+        window = _aoi_window(source, aoi) if aoi is not None else rasterio.windows.Window(0, 0, source.width, source.height)
+        transform = source.window_transform(window)
         descriptions = source.descriptions
+        nodata: tuple[float | None, ...] = (None,) * source.count
+        if not any(descriptions):
+            # SNAP writes VH before VV, so the configured order swapped them, and
+            # marks the outside of the scene with zeros.
+            bands = _snap_bands(path)
+            if len(bands) == source.count:
+                descriptions, nodata = zip(*bands, strict=True)
+            elif source.count > 1:
+                warnings.warn(f"{path.name} does not name its bands; assuming the order {config.polarizations}", stacklevel=2)
         variables: dict[str, tuple[tuple[str, str], np.ndarray]] = {}
-        for index, fallback in enumerate(config.polarizations, start=1):
-            if index > source.count:
-                break
-            polarization = _band_polarization(descriptions[index - 1], fallback)
+        for index, description in enumerate(descriptions, start=1):
+            polarization = _band_polarization(description, config.polarizations[index - 1] if index <= len(config.polarizations) else "")
             if polarization not in config.polarizations:
                 continue
-            array = source.read(index, masked=True).astype(np.float32).filled(np.nan)
+            array = source.read(index, window=window, masked=True).astype(np.float32).filled(np.nan)
+            if nodata[index - 1] is not None:
+                array[array == nodata[index - 1]] = np.nan
             if config.input_units == "dB" and config.output_units == "linear":
                 array = np.power(10.0, array / 10.0)
             elif config.input_units == "linear" and config.output_units == "dB":
@@ -538,7 +602,7 @@ def read_s1_grd(
             variables[name] = (("y", "x"), array)
         if not variables:
             raise ValueError(f"No requested Sentinel-1 polarizations found in {path}")
-        height, width = source.height, source.width
+        height, width = window.height, window.width
         x = transform.c + (np.arange(width) + 0.5) * transform.a
         y = transform.f + (np.arange(height) + 0.5) * transform.e
     dataset = xr.Dataset(variables, coords={"x": x, "y": y}).expand_dims(
@@ -875,7 +939,7 @@ def read_s1_rtc_cog(
     (``vv``/``vh``). Backscatter is area-averaged in linear power, which is
     also the appropriate speckle-reducing aggregation. Validated against a
     real scene (physically plausible medians per land cover, see
-    docs/history.md).
+    dev/history.md).
     """
 
     from .cog import asset_scale_offset, observation_time, read_cog_to_grid, sign_href

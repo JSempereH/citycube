@@ -19,7 +19,7 @@ from ..catalog import ProductRef
 from ..cube import AnalysisGrid
 from ..stac import STACItem
 
-_RESAMPLING = ("nearest", "bilinear", "average")
+_RESAMPLING = ("nearest", "bilinear", "average", "mode")
 
 # GDAL waits forever on a stalled connection by default: a single hung read
 # of a Planetary Computer COG froze a whole run for half an hour. With these

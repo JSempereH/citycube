@@ -45,6 +45,8 @@ def ensemble_spread(model: Any, predictors: xr.Dataset) -> xr.DataArray | None:
     table = variables.transpose(*dims, "variable").values
     finite = np.isfinite(table).all(axis=-1)
     rows = table[finite]
+    if not len(rows):
+        return xr.DataArray(np.full(finite.shape, np.nan, dtype=np.float32), dims=dims, coords={dim: predictors[dim] for dim in dims}, name="ensemble_spread")
     total = np.zeros(len(rows))
     total_sq = np.zeros(len(rows))
     for member in members:

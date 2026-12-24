@@ -212,3 +212,39 @@ def test_workflow_interpolates_openaq_with_support_diagnostics():
         config=OpenAQInterpolationConfig(min_neighbors=3, max_distance_m=10000),
     )
     assert interpolated["NO2"].notnull().any().item()
+
+
+class _MixedStationsSession(_OpenAQSession):
+    """Two stations without NO2 listed ahead of the one that measures it."""
+
+    def get(self, url, **kwargs):
+        if url.endswith("/locations"):
+            self.urls.append(url)
+            stations = [
+                {"id": number, "coordinates": {"latitude": 52.5, "longitude": 13.3}, "sensors": [{"id": number * 10, "parameter": {"name": name}}]}
+                for number, name in ((1, "pm10"), (2, "o3"), (7, "no2"))
+            ]
+            return _Response({"meta": {"found": 3}, "results": stations})
+        return super().get(url, **kwargs)
+
+
+def test_openaq_max_locations_counts_only_stations_measuring_the_variables(tmp_path: Path):
+    aoi = AOI(13.2, 52.4, 13.5, 52.6)
+    session = _MixedStationsSession()
+    provider = OpenAQProvider(session=cast(Any, session))
+    spec = AuxiliarySpec("openaq", variables=("NO2",), options={"max_locations": 1})
+
+    artifact = provider.download(aoi, "2025-06-01", "2025-06-01", spec, tmp_path)
+
+    assert any(url.endswith("/sensors/70/measurements") for url in session.urls)
+    assert provider.open(artifact.path)["NO2"].item() == 21.0
+
+
+def test_openaq_cache_depends_on_max_locations(tmp_path: Path):
+    aoi = AOI(13.2, 52.4, 13.5, 52.6)
+    provider = OpenAQProvider(session=cast(Any, _OpenAQSession()))
+    paths = [
+        provider.download(aoi, "2025-06-01", "2025-06-01", AuxiliarySpec("openaq", variables=("NO2",), options={"max_locations": count}), tmp_path).path
+        for count in (1, 5)
+    ]
+    assert paths[0] != paths[1]

@@ -20,7 +20,7 @@ from typing import Any
 import numpy as np
 import xarray as xr
 
-from ..cube import AnalysisGrid
+from ..cube import AnalysisGrid, with_variable_crs
 from ..stac import STACCatalog
 from .cog import read_cog_to_grid, sign_href
 
@@ -28,7 +28,7 @@ COP_DEM_ENDPOINT = "https://planetarycomputer.microsoft.com/api/stac/v1"
 COP_DEM_COLLECTION = "cop-dem-glo-30"
 
 
-def _grid_lonlat_bounds(grid: AnalysisGrid) -> tuple[float, float, float, float]:
+def grid_lonlat_bounds(grid: AnalysisGrid) -> tuple[float, float, float, float]:
     from pyproj import Transformer
 
     return Transformer.from_crs(grid.crs, "EPSG:4326", always_xy=True).transform_bounds(*grid.bounds, densify_pts=21)
@@ -38,7 +38,7 @@ def load_dem(grid: AnalysisGrid, *, catalog: Any | None = None, collection: str 
     """Elevation (m) on ``grid``, area-averaged from every intersecting DEM tile."""
 
     catalog = catalog or STACCatalog(COP_DEM_ENDPOINT)
-    items = catalog.search(collections=[collection], bbox=list(_grid_lonlat_bounds(grid)), limit=100)
+    items = catalog.search(collections=[collection], bbox=list(grid_lonlat_bounds(grid)), limit=100)
     if not items:
         raise ValueError(f"No {collection} tiles intersect grid {grid.grid_id}")
     elevation = np.full((grid.height, grid.width), np.nan, dtype=np.float32)
@@ -128,4 +128,4 @@ def terrain_static(grid: AnalysisGrid, *, catalog: Any | None = None) -> xr.Data
 
     elevation = load_dem(grid, catalog=catalog)
     slope, aspect = slope_aspect(elevation)
-    return xr.Dataset({"elevation": elevation, "slope": slope, "aspect": aspect}, attrs={"crs": grid.crs, "grid_id": grid.grid_id})
+    return with_variable_crs(xr.Dataset({"elevation": elevation, "slope": slope, "aspect": aspect}, attrs={"crs": grid.crs, "grid_id": grid.grid_id}))

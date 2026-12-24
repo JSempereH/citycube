@@ -2,7 +2,7 @@
 
 Each job gets a supervising daemon thread that waits for a run slot: jobs
 are not cheap (one Sentinel-1 SNAP run alone peaked at ~11 GB of RAM, and
-two concurrent live-data runs froze the host twice, see docs/history.md),
+two concurrent live-data runs froze the host twice, see dev/history.md),
 so at most MAX_CONCURRENT_JOBS (default 1) execute at a time and the rest
 stay PENDING.
 

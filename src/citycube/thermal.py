@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import xarray as xr
 
-from .cube import validate_cube
+from .cube import validate_cube, with_variable_crs
 
 
 def heat_hazard_metrics(
@@ -31,4 +31,4 @@ def heat_hazard_metrics(
         "hot_threshold_celsius": threshold_celsius,
         "missing_values_filled": False,
     })
-    return result
+    return with_variable_crs(result)

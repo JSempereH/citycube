@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import json
 import os
 import time
+import warnings
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -30,6 +31,27 @@ OPENAQ_VARIABLES: Mapping[str, Mapping[str, str]] = {
     "PM10": {"api": "pm10", "units": "ug/m3"},
     "SO2": {"api": "so2", "units": "ug/m3"},
 }
+
+
+# Molar masses (g/mol) of the gases some stations report as mixing ratios.
+_MOLAR_MASS = {"NO2": 46.0055, "O3": 47.998, "CO": 28.010, "SO2": 64.066}
+# Litres per mole of an ideal gas at 25 degC and 1013.25 hPa.
+_MOLAR_VOLUME = 24.45
+_MASS_UNITS = {"ug/m3": 1.0, "mg/m3": 1000.0, "ng/m3": 0.001}
+_MIXING_RATIOS = {"ppb": 1.0, "ppm": 1000.0}
+# Some providers report -999 or -9999 for "no measurement".
+_MISSING_VALUE_CODE = -999.0
+
+
+def _to_micrograms(name: str, unit: str) -> float | None:
+    """Factor turning a measurement in ``unit`` into ug/m3, or ``None``."""
+
+    unit = unit.lower().replace("µ", "u").replace("μ", "u").replace("³", "3").replace(" ", "")
+    if unit in _MASS_UNITS:
+        return _MASS_UNITS[unit]
+    if unit in _MIXING_RATIOS and name in _MOLAR_MASS:
+        return _MIXING_RATIOS[unit] * _MOLAR_MASS[name] / _MOLAR_VOLUME
+    return None
 
 
 @dataclass(frozen=True)
@@ -190,15 +212,23 @@ class OpenAQProvider:
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         dataset = spec.dataset or "openaq-v3"
-        key = request_key(self.name, dataset, request)
+        # The station limit changes what is downloaded, so it is part of the key;
+        # "station_selection" retires files chosen before stations were filtered
+        # by parameter.
+        key = request_key(self.name, dataset, {**request, "max_locations": self.config.max_locations, "station_selection": 2})
         path = output_dir / f"{self.name}-{key.rsplit(':', 1)[-1]}.json"
         cache = AssetCache(output_dir / ".cache")
         if cache.valid(key, path):
             return artifact_from_path(path, provider=self.name, dataset=dataset, request=request, cache=cache, manifest_path=output_dir / "manifest.json")
         location_params = {"bbox": ",".join(str(value) for value in request["bbox"])}
-        locations = self._all_pages("locations", location_params, "locations", max_items=self.config.max_locations)
-        measurements: list[dict[str, Any]] = []
         wanted_parameters = set(request["parameters"])
+        # max_locations counts stations that measure what was asked for: cutting
+        # the list first let other stations take their places.
+        locations = [
+            location for location in self._all_pages("locations", location_params, "locations")
+            if any(sensor.get("parameter", {}).get("name") in wanted_parameters for sensor in location.get("sensors", []))
+        ][: self.config.max_locations]
+        measurements: list[dict[str, Any]] = []
         for location in locations:
             location_id = location.get("id")
             sensors = [
@@ -245,16 +275,30 @@ class OpenAQProvider:
         time_index = {value: index for index, value in enumerate(times)}
         values: dict[str, np.ndarray] = {}
         units: dict[str, str] = {}
+        unconverted: set[str] = set()
         for item in measurements:
             parameter = str(item.get("parameter", {}).get("name", item.get("parameter", ""))).lower()
             name = next((canonical for canonical, info in OPENAQ_VARIABLES.items() if info["api"] == parameter), parameter.upper())
             values.setdefault(name, np.full((len(station_ids), len(times)), np.nan, dtype=float))
             parameter_info = item.get("parameter", {}) if isinstance(item.get("parameter", {}), Mapping) else {}
-            units[name] = str(item.get("unit") or parameter_info.get("units") or OPENAQ_VARIABLES.get(name, {}).get("units", "unknown"))
+            unit = str(item.get("unit") or parameter_info.get("units") or OPENAQ_VARIABLES.get(name, {}).get("units", "unknown"))
+            factor = 1.0
+            if name in OPENAQ_VARIABLES:
+                # Stations report one parameter in different units; mixing them
+                # as they come made 0.02 ppm average with 40 ug/m3.
+                converted = _to_micrograms(name, unit)
+                if converted is None:
+                    unconverted.add(f"{name} in {unit}")
+                    units.setdefault(name, OPENAQ_VARIABLES[name]["units"])
+                    continue
+                factor, unit = converted, OPENAQ_VARIABLES[name]["units"]
+            units[name] = unit
             location_id = item.get("location_id")
             timestamp = self._measurement_time(item)
-            if location_id in station_index and item.get("value") is not None:
-                values[name][station_index[location_id], time_index[timestamp]] = float(item["value"])
+            if location_id in station_index and item.get("value") is not None and float(item["value"]) > _MISSING_VALUE_CODE:
+                values[name][station_index[location_id], time_index[timestamp]] = float(item["value"]) * factor
+        if unconverted:
+            warnings.warn(f"Left out OpenAQ measurements with units that cannot become ug/m3: {sorted(unconverted)}", stacklevel=2)
         data_vars = {name: (("station", "time"), array, {"units": units[name], "sensor": self.name, "product": dataset, "aggregation_method": "native", "variable_role": "reference"}) for name, array in values.items()}
         return xr.Dataset(
             data_vars,

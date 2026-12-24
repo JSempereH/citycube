@@ -21,6 +21,7 @@ import xarray as xr
 
 from ..cube import CubeValidationError
 from .consistency import CORRECTIONS, CoarseConsistentDownscaler
+from .intervals import COVERAGE_TARGET, FINE_SCALE_FACTOR, scene_half_width
 from .local import fit_local_window_downscaler
 from .regression import fit_linear_downscaler, fit_random_forest_downscaler, fit_xgboost_downscaler
 
@@ -35,6 +36,7 @@ PER_SCENE_MODELS: dict[str, Callable[..., Any]] = {
 }
 # Models that also use the scene's fine predictors when fitting.
 _USES_FINE = {"local_trees"}
+_TEMPERATURE_MAPS = ("lst_downscaled", "lst_downscaled_raw", "lst_downscaled_lower", "lst_downscaled_upper")
 # Sentinel-2 indices plus the terrain predictors (present only with
 # terrain_predictors=True); the predictor set the benchmark found best.
 DEFAULT_PREDICTORS = ("NDVI", "NDBI", "EVI", "NDMI", "elevation", "slope", "cos_incidence")
@@ -55,6 +57,8 @@ class DownscaleSpec:
     model_options: Mapping[str, Any] = field(default_factory=dict)
     correction: str = "atpk"
     mask_unobserved: bool = True
+    # 90 % prediction intervals (see ``intervals``); three fits per scene instead of one.
+    intervals: bool = False
 
     def __post_init__(self) -> None:
         if self.model not in PER_SCENE_MODELS:
@@ -77,20 +81,29 @@ class DownscaleSpec:
             "model_options": dict(self.model_options),
             "correction": self.correction,
             "mask_unobserved": self.mask_unobserved,
+            "intervals": self.intervals,
         }
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "DownscaleSpec":
+        # Missing keys take the dataclass defaults: a second list of defaults
+        # here once said random_forest while the class said local_trees.
+        default = cls()
+
+        def get(name: str) -> Any:
+            return value.get(name, getattr(default, name))
+
         return cls(
-            model=value.get("model", "random_forest"),
-            target=value.get("target", "lst"),
-            predictors=tuple(value.get("predictors", ())),
-            coarse_consistent=bool(value.get("coarse_consistent", True)),
-            min_samples=int(value.get("min_samples", 30)),
-            predictor_sensor=value.get("predictor_sensor", "sentinel2"),
-            model_options=dict(value.get("model_options", {})),
-            correction=value.get("correction", "atpk"),
-            mask_unobserved=bool(value.get("mask_unobserved", True)),
+            model=get("model"),
+            target=get("target"),
+            predictors=tuple(get("predictors")),
+            coarse_consistent=bool(get("coarse_consistent")),
+            min_samples=int(get("min_samples")),
+            predictor_sensor=get("predictor_sensor"),
+            model_options=dict(get("model_options")),
+            correction=get("correction"),
+            mask_unobserved=bool(get("mask_unobserved")),
+            intervals=bool(get("intervals")),
         )
 
 
@@ -110,6 +123,7 @@ def downscale_per_scene(
     mask_unobserved: bool = True,
     store: str | Path | None = None,
     domain: xr.DataArray | None = None,
+    intervals: bool = False,
 ) -> xr.Dataset:
     """Sharpen every coarse scene of ``cube`` onto ``fine_predictors``' grid.
 
@@ -138,6 +152,12 @@ def downscale_per_scene(
 
     ``domain`` is a boolean (y, x) mask on the fine grid (``aoi_mask`` of a
     polygon AOI): downscaled values outside it are blanked.
+
+    With ``intervals`` each scene also gets ``lst_downscaled_lower`` and
+    ``lst_downscaled_upper``, a 90 % prediction interval for the fine map, and
+    ``lst_downscaled_uncertainty`` is its half-width instead of the training
+    residual. ``interval_coarse_half_width`` keeps the 1 km half-width it was
+    scaled from. See ``downscale.intervals`` for how it was checked.
 
     With ``store`` each scene is appended to that Zarr store as soon as it
     is done and the result is returned opened lazily from it, so memory
@@ -177,26 +197,43 @@ def downscale_per_scene(
             fine = fine.assign({name: static_terrain[name].expand_dims(time=[timestamp]) for name in terrain_names})
         if _ILLUMINATION in selected and terrain is not None:
             fine[_ILLUMINATION] = _illumination(terrain, timestamp, fine)
+        if not np.logical_and.reduce([np.isfinite(fine[name].values) for name in selected]).any():
+            skipped.append(f"{label}: the matched {predictor_sensor} acquisition has no cell with every predictor")
+            continue
         extra = {"fine": fine} if model in _USES_FINE else {}
+
+        def sharpen(coarse: xr.Dataset, samples: int, fine: xr.Dataset = fine, extra: dict = extra) -> xr.Dataset:
+            fitted = fit(coarse, target=target, predictors=selected, min_samples=samples, **options, **extra)
+            if not coarse_consistent:
+                return fitted.predict(fine)
+            return CoarseConsistentDownscaler(fitted, target=target, correction=correction).predict(fine, coarse)
+
         try:
-            fitted = fit(scene, target=target, predictors=selected, min_samples=min_samples, **options, **extra)
+            result = sharpen(scene, min_samples)
         except CubeValidationError as exc:
             skipped.append(f"{label}: {exc}")
             continue
-        result = CoarseConsistentDownscaler(fitted, target=target, correction=correction).predict(fine, scene) if coarse_consistent else fitted.predict(fine)
+        if intervals:
+            # Half of the cells are hidden in each fit, so fewer samples are asked for.
+            width = scene_half_width(scene, target, lambda coarse: sharpen(coarse, max(2, min_samples * 2 // 3))["lst_downscaled"], fine_predictors.attrs["crs"])
+            half_width = xr.full_like(result["lst_downscaled"], width * FINE_SCALE_FACTOR).where(result["lst_downscaled"].notnull())
+            result["lst_downscaled_uncertainty"] = half_width
+            result["lst_downscaled_lower"] = result["lst_downscaled"] - half_width
+            result["lst_downscaled_upper"] = result["lst_downscaled"] + half_width
+            result["interval_coarse_half_width"] = xr.DataArray([width], dims="time", coords={"time": [timestamp]}, attrs={"units": "K"})
+        temperatures = [name for name in _TEMPERATURE_MAPS if name in result]
+        maps = [name for name in (*_TEMPERATURE_MAPS, "lst_downscaled_uncertainty") if name in result]
         observed = scene[target].notnull().reindex(y=fine.y, x=fine.x, method="nearest").fillna(False).astype(bool)
         result["coarse_observed"] = observed
         if mask_unobserved:
-            for name in ("lst_downscaled", "lst_downscaled_raw", "lst_downscaled_uncertainty"):
-                if name in result:
-                    result[name] = result[name].where(observed)
+            for name in maps:
+                result[name] = result[name].where(observed)
         if domain is not None:
-            for name in ("lst_downscaled", "lst_downscaled_raw", "lst_downscaled_uncertainty"):
-                if name in result:
-                    result[name] = result[name].where(domain)
+            for name in maps:
+                result[name] = result[name].where(domain)
         units = cube[target].attrs.get("units")
-        for name in ("lst_downscaled", "lst_downscaled_raw"):
-            if name in result and units:
+        for name in temperatures:
+            if units:
                 result[name].attrs["units"] = units
         for name in ("lst_downscaled_uncertainty", "coarse_consistency_correction"):
             if name in result:
@@ -233,13 +270,17 @@ def downscale_per_scene(
         "downscaling_scenes": done,
         "downscaling_skipped_scenes": skipped,
     }
+    if intervals:
+        attrs.update({"uncertainty_method": "per-scene blocked cross-validation", "uncertainty_coverage_target": COVERAGE_TARGET, "uncertainty_fine_scale_factor": FINE_SCALE_FACTOR})
     if store is not None:
         import zarr
 
         from ..storage import open_zarr
 
         zarr.open_group(str(store), mode="a").attrs.update(attrs)
-        return open_zarr(store)
+        # Without Dask, which cannot take a median over every axis; values are
+        # still only read from the store when used.
+        return open_zarr(store, chunks=None)
     downscaled = xr.concat(scenes, dim="time", combine_attrs="drop_conflicts").sortby("time")
     downscaled.attrs.update(attrs)
     return downscaled

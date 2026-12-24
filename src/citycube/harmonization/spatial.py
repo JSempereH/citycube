@@ -60,6 +60,22 @@ def _spacing(cube: xr.Dataset) -> tuple[float, float]:
     return float(dx), float(dy)
 
 
+def _target_size_in_source_units(resolution: float, source_crs: str, target_crs: str) -> float:
+    """The target cell size, comparable with the source's.
+
+    Only a projected source on a geographic target needs converting: compared
+    as bare numbers, a 10 m source looked coarser than a 0.01 degree target
+    and was subsampled instead of averaged. The opposite pair already reads
+    as "source finer" and is averaged, which also upsamples correctly.
+    """
+
+    from pyproj import CRS
+
+    if CRS.from_user_input(target_crs).is_geographic and not CRS.from_user_input(source_crs).is_geographic:
+        return resolution * 111_320.0
+    return resolution
+
+
 def harmonize_spatial(
     target: xr.Dataset,
     source: xr.Dataset,
@@ -116,6 +132,7 @@ def harmonize_spatial(
     # ascending y - every grid_s5p output, latitude-ascending ERA5/CAMS files
     # - were otherwise warped upside down.
     source = source.sortby("x").sortby("y", ascending=False)
+    target_size = _target_size_in_source_units(target_resolution, source_crs, target_crs)
 
     def transform(data: xr.DataArray, *, method: str) -> xr.DataArray:
         dx, dy = _spacing(source)
@@ -159,6 +176,6 @@ def harmonize_spatial(
     result = xr.Dataset(attrs={**source.attrs, "crs": target_crs, "grid_id": target.attrs.get("grid_id", "")})
     for name, value in source.data_vars.items():
         if set(("time", "y", "x")).issubset(value.dims):
-            method = policy.for_variable(name, source_resolution=source_resolution, target_resolution=target_resolution, categorical=value.dtype.kind == "b")
+            method = policy.for_variable(name, source_resolution=source_resolution, target_resolution=target_size, categorical=value.dtype.kind == "b")
             result[name] = _restore_boolean(value.dtype, transform(value, method=method))
     return result

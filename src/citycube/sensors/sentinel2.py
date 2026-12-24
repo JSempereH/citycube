@@ -6,6 +6,7 @@ dependency. Install it with ``uv sync --extra optical``.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -660,15 +661,18 @@ def read_s2_l2a_cog(
     Reflectance bands are area-averaged onto the grid and SCL is
     nearest-sampled, matching what the SAFE path produces after
     ``AnalysisWorkflow._to_grid``. Validated against a real scene: the 10 m
-    bands match the SAFE bit for bit (see docs/history.md).
+    bands match the SAFE bit for bit (see dev/history.md).
+
+    Bands are separate remote files and reading them is mostly waiting on the
+    network, so they are read in parallel, one thread per band.
     """
 
     from .cog import asset_scale_offset, observation_time, read_cog_to_grid, sign_href
 
     assets = product.metadata.get("assets", {})
     properties = product.metadata.get("properties", {})
-    variables: dict[str, tuple[tuple[str, str], np.ndarray]] = {}
-    for band in bands:
+
+    def read_band(band: str) -> np.ndarray:
         asset = _s2_asset(assets, band)
         _, _, nodata = asset_scale_offset(asset)
         values = read_cog_to_grid(
@@ -680,7 +684,10 @@ def read_s2_l2a_cog(
         if band != "SCL":
             scale, offset = _s2_cog_scale_offset(asset, properties)
             values = values * np.float32(scale) + np.float32(offset)
-        variables[band] = (("y", "x"), values)
+        return values
+
+    with ThreadPoolExecutor(max_workers=max(1, len(bands))) as executor:
+        variables = {band: (("y", "x"), values) for band, values in zip(bands, executor.map(read_band, bands))}
 
     dataset = xr.Dataset(variables, coords={"x": grid.x, "y": grid.y}).expand_dims(time=[observation_time(product)])
     dataset.attrs.update({

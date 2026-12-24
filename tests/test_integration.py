@@ -48,7 +48,10 @@ def test_real_sentinel1_grd():
     small synthetic one `test_sentinel1_processing_graph_and_backscatter_reader`
     already covers as a unit test."""
 
-    sentinel1_indices(read_s1_grd(_product("SENTINEL1_GRD_TIF_PATH")))
+    dataset = sentinel1_indices(read_s1_grd(_product("SENTINEL1_GRD_TIF_PATH")))
+    # Co-polarized backscatter is the stronger one over land: swapped bands show here.
+    assert float((dataset["sigma0_VV"] > dataset["sigma0_VH"]).where(dataset["valid_mask"]).mean()) > 0.9
+    assert float(dataset["sigma0_VV"].min()) > 0
 
 
 def test_real_sentinel1_ard():

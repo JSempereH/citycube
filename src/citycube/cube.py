@@ -249,6 +249,22 @@ def validate_observation_set(
     return dataset
 
 
+def with_variable_crs(dataset: xr.Dataset) -> xr.Dataset:
+    """A shallow copy with the cube's CRS on each of its maps too.
+
+    A variable taken out of its dataset loses the dataset's attributes, and
+    ``write_cog`` or a polygon mask then has no CRS to work with.
+    """
+
+    result = dataset.copy()
+    crs = result.attrs.get("crs")
+    if crs:
+        for variable in result.data_vars.values():
+            if {"y", "x"} <= set(variable.dims):
+                variable.attrs.setdefault("crs", crs)
+    return result
+
+
 def tag_cube(
     dataset: xr.Dataset,
     *,

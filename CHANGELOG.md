@@ -6,6 +6,57 @@ Detailed evidence for each change (real runs, bugs found) is in
 
 ## Unreleased
 
+### Added
+- `DownscaleSpec(intervals=True)`: 90 % prediction intervals per scene, checked
+  against Landsat over eight city-months (90 % mean coverage, about +/-5.5 K).
+- `scripts/validate_multicity_landsat.py`: models, predictor sets and interval
+  coverage against Landsat in several cities.
+- `load_land_cover` (ESA WorldCover 2020/2021) and `land_cover_statistics`:
+  temperature or any other grid summarised by type of surface.
+
+### Fixed
+- Sentinel-1 through SNAP (the default backend) had VV and VH swapped, and with
+  them `VH_VV_ratio_dB` and `RVI`; zeros outside the scene counted as measured
+  backscatter. Band names and the no-data value now come from SNAP's own
+  metadata. Results made with `sentinel1_backend="snap"` should be recomputed.
+- Sentinel-1 through SNAP reads only the requested area of the processed scene
+  (`read_s1_grd(aoi=...)`); reading all of it for one city took over 10 GB.
+- ERA5 opens the zip that CDS returns when instantaneous and accumulated
+  variables (temperature and precipitation) are requested together.
+- `scripts/canary.py --full` no longer fails when every recent Sentinel-2 scene is
+  too cloudy; it skips the downscaling check and says so.
+- OpenAQ `max_locations` counts only stations that measure the requested
+  variables (others took their places), and is part of the cache key.
+- Progress is reported after each product, not once per sensor at the end.
+- The downscaled result opens without Dask, so reductions over all its axes
+  (`.median()`) no longer raise `NotImplementedError`.
+- Writing a cube over the Zarr store or NetCDF file it was read from destroyed
+  it (`result.save` into the `execute` directory). The new copy is now written
+  beside the old one and swapped in; a failed write keeps the old one.
+- `DownscaleSpec.from_dict` defaulted to `random_forest`, not to the class
+  default `local_trees` (JSON requests without a `model`).
+- `local_trees`, `random_forest` and `xgboost` no longer crash when the fine
+  acquisition does not reach a window or a whole scene; a scene with no fine
+  cell is skipped and listed.
+- OpenAQ: ppm and ppb are converted to ug/m3 (25 degC, 1013 hPa) instead of
+  being mixed with it, -999 codes are missing values, and measurements in units
+  that cannot be converted are left out with a warning.
+- ERA5 and CAMS cubes are cut to the requested period (CDS also returns other
+  days of the same months).
+- Regridding a fine projected source onto a geographic grid averages it
+  instead of subsampling it.
+- Maps of a result carry their CRS, so `write_cog` works on them directly.
+- The getting-started guide reused `result` for the Landsat example, which
+  broke the two examples after it.
+- `estimate_request` counts the interval variables; concurrent runs no longer
+  share one catalogue-cache temporary file.
+
+### Performance
+- Sentinel-2 COG bands are read in parallel, one thread per band: three Berlin scenes at
+  100 m read 2 to 2.7 times faster (3.8 to 1.4 s, 9 to 4 s), with identical pixel sums.
+- `execute()` keeps catalogue searches under `<output>/catalog/` for 24 hours
+  (`catalog_cache_hours`); periods that ended in the last week are always searched.
+
 ### Changed (breaking)
 - The package is renamed from `sentinel_analysis` to `citycube`
   (`pip install citycube`, `import citycube as cc`, command line `citycube`).

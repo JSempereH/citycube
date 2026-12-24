@@ -9,14 +9,13 @@ import os
 import importlib
 from pathlib import Path
 from typing import Any, Mapping
-import zipfile
 
 import xarray as xr
 from dotenv import load_dotenv
 
 from ..cache import AssetCache
 from ..config import AOI
-from .base import AuxiliaryArtifact, AuxiliaryProviderError, AuxiliarySpec, artifact_from_path, as_date, open_gridded_dataset, request_key, time_values
+from .base import AuxiliaryArtifact, AuxiliaryProviderError, AuxiliarySpec, artifact_from_path, as_date, netcdf_members, open_gridded_dataset, request_key, time_values
 
 
 CAMS_VARIABLES: Mapping[str, Mapping[str, str]] = {
@@ -138,15 +137,10 @@ class CAMSProvider:
         return artifact_from_path(path, provider=self.name, dataset=dataset, request=request, cache=cache, manifest_path=output_dir / "manifest.json")
 
     def open(self, path: str | Path, *, dataset: str | None = None) -> xr.Dataset:
-        path = Path(path)
-        if zipfile.is_zipfile(path):
-            with zipfile.ZipFile(path) as archive:
-                members = [member for member in archive.namelist() if member.lower().endswith((".nc", ".netcdf"))]
-                if len(members) != 1:
-                    raise AuxiliaryProviderError(f"Expected one NetCDF file in CAMS archive, found {len(members)}")
-                extracted = path.with_suffix(".nc")
-                extracted.write_bytes(archive.read(members[0]))
-                path = extracted
+        members = netcdf_members(path)
+        if len(members) != 1:
+            raise AuxiliaryProviderError(f"Expected one NetCDF file in CAMS archive, found {len(members)}")
+        path = members[0]
         metadata = {name: {"units": value["units"], "standard_name": value["standard_name"]} for name, value in CAMS_VARIABLES.items()}
         result = open_gridded_dataset(path, provider=self.name, dataset=dataset or self.config.dataset, variable_metadata=metadata)
         rename = {source: name for source, name in CAMS_SOURCE_TO_NAME.items() if source in result.data_vars and name not in result.data_vars}

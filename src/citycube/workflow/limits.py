@@ -30,6 +30,8 @@ VARIABLES_PER_SENSOR = {
 TERRAIN_VARIABLES = 4
 # lst_downscaled(_raw), uncertainty, support, correction.
 DOWNSCALED_VARIABLES = 5
+# lower and upper bound added by downscale.intervals.
+INTERVAL_VARIABLES = 2
 # Time steps per day of each gridded auxiliary source, as delivered.
 AUXILIARY_STEPS_PER_DAY = {"era5": 24, "cams": 8}
 # Interpolated value, station count, distance and validity flag.
@@ -112,7 +114,7 @@ def estimate_request(request: AnalysisRequest) -> RequestEstimate:
     if request.terrain_predictors:
         total += fine_cells * TERRAIN_VARIABLES
     if request.downscale is not None:
-        total += fine_cells * products * DOWNSCALED_VARIABLES
+        total += fine_cells * products * (DOWNSCALED_VARIABLES + (INTERVAL_VARIABLES if request.downscale.intervals else 0))
     days = (_as_instant(request.end, end_of_day=True) - _as_instant(request.start)).days + 1
     thermal_cells = thermal.width * thermal.height if thermal is not None else math.ceil(area)
     for spec in request.auxiliary:

@@ -23,14 +23,14 @@ SUPPORTED_SENSORS = ("sentinel1", "sentinel2", "sentinel3", "sentinel5p", "lands
 # "pc_rtc" reads Planetary Computer's pre-processed RTC COGs (no SNAP, no
 # HyP3); "stac_cog" reads Sentinel-2 L2A COGs in place instead of
 # downloading full SAFE archives. Both are validated on real scenes but stay
-# opt-in because they change the data source - see docs/roadmap.md.
+# opt-in because they change the data source - see dev/roadmap.md.
 SENTINEL1_BACKENDS = ("snap", "hyp3_rtc", "pc_rtc", "s1ard")
 SENTINEL2_SOURCES = ("cdse_safe", "stac_cog")
-# Accepted but not trustworthy yet (docs/roadmap.md): a request using one
+# Accepted but not trustworthy yet (dev/roadmap.md): a request using one
 # gets a UserWarning, recorded in logs, instead of failing.
 EXPERIMENTAL_SENTINEL1_BACKENDS = {
     "hyp3_rtc": "has never been run against a real HyP3 submission",
-    "s1ard": "is broken by a bug in the external spatialist library",
+    "s1ard": "writes its output in a layout this library cannot read yet",
 }
 # "aoi_subset": after a product is read, keep only an AOI-cropped NetCDF of
 # the variables the analysis uses (re-used by later runs over the same AOI)
@@ -128,7 +128,7 @@ class AnalysisRequest:
             raise ValueError(f"sentinel1_backend must be one of {SENTINEL1_BACKENDS}")
         if "sentinel1" in sensors and self.sentinel1_backend in EXPERIMENTAL_SENTINEL1_BACKENDS:
             reason = EXPERIMENTAL_SENTINEL1_BACKENDS[self.sentinel1_backend]
-            warnings.warn(f"sentinel1_backend={self.sentinel1_backend!r} is experimental: it {reason}; see docs/roadmap.md", UserWarning, stacklevel=3)
+            warnings.warn(f"sentinel1_backend={self.sentinel1_backend!r} is experimental: it {reason}; see dev/roadmap.md", UserWarning, stacklevel=3)
         if self.sentinel2_source not in SENTINEL2_SOURCES:
             raise ValueError(f"sentinel2_source must be one of {SENTINEL2_SOURCES}")
         if self.raw_retention not in RAW_RETENTION:

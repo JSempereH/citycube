@@ -19,6 +19,7 @@ from .base import (
     AuxiliarySpec,
     artifact_from_path,
     date_parts,
+    netcdf_members,
     open_gridded_dataset,
     request_key,
     time_values,
@@ -149,7 +150,17 @@ class ERA5Provider:
 
     def open(self, path: str | Path, *, dataset: str | None = None) -> xr.Dataset:
         metadata = {name: {"units": value["units"], "standard_name": value["standard_name"]} for name, value in ERA5_VARIABLES.items()}
-        result = open_gridded_dataset(path, provider=self.name, dataset=dataset or self.config.dataset, variable_metadata=metadata)
+        # CDS puts instantaneous and accumulated variables in separate files.
+        parts = [
+            open_gridded_dataset(member, provider=self.name, dataset=dataset or self.config.dataset, variable_metadata=metadata)
+            for member in netcdf_members(path)
+        ]
+        if len(parts) == 1:
+            result = parts[0]
+        else:
+            # Bookkeeping coordinates that differ between the files and are not used here.
+            parts = [part.drop_vars(["expver", "number"], errors="ignore") for part in parts]
+            result = xr.merge(parts, join="outer", compat="no_conflicts", combine_attrs="drop_conflicts")
         rename = {source: name for source, name in ERA5_SOURCE_TO_NAME.items() if source in result.data_vars and name not in result.data_vars}
         if rename:
             result = result.rename(rename)

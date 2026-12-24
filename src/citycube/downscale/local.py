@@ -30,6 +30,7 @@ import numpy as np
 import xarray as xr
 
 from ..cube import validate_cube
+from .regression import predict_complete_rows
 
 # pyDMS defaults: leaf counts of local and global trees, and how far a leaf
 # may extrapolate beyond the target range it saw, as a share of that range.
@@ -137,9 +138,7 @@ class LocalWindowDownscaler:
         table = stack.transpose(*dims, "variable").values
         shape = table.shape[:-1]
         table = table.reshape((-1, *shape[-2:], table.shape[-1]))
-        finite = np.isfinite(table).all(axis=-1)
-        global_values = np.full(finite.shape, np.nan)
-        global_values[finite] = self.global_model.predict(table[finite])
+        global_values, finite = predict_complete_rows(self.global_model, table)
         local_values = np.full(finite.shape, np.nan)
         coarse = self.local_weight
         y_edges, x_edges = _cell_edges(coarse.y.values), _cell_edges(coarse.x.values)
@@ -150,10 +149,7 @@ class LocalWindowDownscaler:
             cols = np.flatnonzero(_between(predictors.x.values, x_edges[c0], x_edges[c1]))
             if not rows.size or not cols.size:
                 continue
-            window_table = table[:, rows][:, :, cols]
-            window_finite = np.isfinite(window_table).all(axis=-1)
-            values = np.full(window_finite.shape, np.nan)
-            values[window_finite] = model.predict(window_table[window_finite])
+            values, _ = predict_complete_rows(model, table[:, rows][:, :, cols])
             local_values[:, rows[:, None], cols[None, :]] = values
         global_values, local_values, finite = (array.reshape(shape) for array in (global_values, local_values, finite))
         template = predictors[self.predictor_names[0]]

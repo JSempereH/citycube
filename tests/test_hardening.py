@@ -756,8 +756,9 @@ def test_downscaling_streams_scenes_to_a_store_and_reads_static_terrain(tmp_path
 
     in_memory = downscale_per_scene(cube, _fine_predictors(s2_times), predictors=["NDVI", "elevation"], model="linear", min_samples=10, terrain=terrain)
     streamed = downscale_per_scene(cube, _fine_predictors(s2_times), predictors=["NDVI", "elevation"], model="linear", min_samples=10, terrain=terrain, store=tmp_path / "d.zarr")
-
-    assert streamed["lst_downscaled"].chunks is not None  # opened lazily from the store
+    assert not streamed["lst_downscaled"].variable._in_memory  # opened lazily from the store
+    # Reductions over every axis must work on it.
+    assert np.isfinite(float(streamed["lst_downscaled"].median()))
     np.testing.assert_allclose(streamed["lst_downscaled"].values, in_memory["lst_downscaled"].values, equal_nan=True)
     assert list(streamed.time.values) == times
     assert streamed.attrs["downscaling_scenes"] == 2 and streamed.attrs["downscaling_predictors"] == ["NDVI", "elevation"]
@@ -1061,3 +1062,40 @@ def test_remote_cog_reads_cannot_hang_forever():
     assert int(GDAL_HTTP_OPTIONS["GDAL_HTTP_TIMEOUT"]) <= 300
     assert int(GDAL_HTTP_OPTIONS["GDAL_HTTP_CONNECTTIMEOUT"]) <= 60
     assert int(GDAL_HTTP_OPTIONS["GDAL_HTTP_LOW_SPEED_TIME"]) > 0
+
+
+def test_progress_is_reported_after_each_product(tmp_path):
+    context = _context(tmp_path, on_product_error="skip")
+    seen = []
+    context.progress = lambda sensor, done, total: seen.append((done, total))
+    references = [ProductRef(str(number), f"p{number}", "T", None, None, None, True, "", {}) for number in range(3)]
+
+    def read(reference):
+        # Nothing may be reported before the product it counts has finished.
+        assert len(seen) == int(reference.product_id)
+        if reference.product_id == "1":
+            raise OSError("broken")
+        return reference.name
+
+    assert context.map_products("sentinel3", references, read) == ["p0", "p2"]
+    assert seen == [(1, 3), (2, 3), (3, 3)]
+
+
+def test_per_scene_intervals_come_from_hidden_cells_and_are_widened_for_the_fine_grid():
+    from citycube.downscale.intervals import FINE_SCALE_FACTOR
+
+    times = [np.datetime64("2025-06-10T10:00", "ns")]
+    s2_times = [np.datetime64("2025-06-10T10:30", "ns")]
+    clean = _coarse_scene(times[0])
+    noisy = clean.copy()
+    noisy["lst"] = clean["lst"] + np.random.default_rng(1).normal(0, 1.0, clean["lst"].shape)
+    widths = []
+    for cube in (clean, noisy):
+        cube = cube.assign(sentinel2_matched_time=("time", np.array(s2_times)))
+        result = downscale_per_scene(cube, _fine_predictors(s2_times), predictors=["NDVI"], model="linear", min_samples=10, intervals=True)
+        width = float(result["interval_coarse_half_width"][0])
+        widths.append(width)
+        np.testing.assert_allclose(result["lst_downscaled_upper"] - result["lst_downscaled"], width * FINE_SCALE_FACTOR, rtol=1e-5)
+        np.testing.assert_allclose(result["lst_downscaled"] - result["lst_downscaled_lower"], width * FINE_SCALE_FACTOR, rtol=1e-5)
+    assert 0 <= widths[0] < widths[1]
+    assert DownscaleSpec.from_dict(DownscaleSpec(intervals=True).to_dict()).intervals

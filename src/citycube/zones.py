@@ -197,14 +197,50 @@ def zonal_statistics(data: xr.DataArray, zones: ZoneSet, *, statistics: Sequence
     store is never read whole.
     """
 
-    import pandas as pd
+    _check_statistics(data, statistics)
+    return _statistics_by_label(data, zones.labels(data).values.ravel(), zones.ids, statistics)
 
+
+def land_cover_statistics(data: xr.DataArray, land_cover: xr.DataArray, *, statistics: Sequence[str] = DEFAULT_ZONAL_STATISTICS):
+    """Statistics of a (time, y, x) or (y, x) grid for each land cover class present.
+
+    ``land_cover`` is ``load_land_cover`` on the same grid. Returns a pandas
+    DataFrame with columns ``land_cover`` (class name), ``time`` (when the data
+    has a time axis), ``cells`` (cells of that class in the grid) and one
+    column per statistic over the valid ones (``count``).
+    """
+
+    from .sensors.landcover import WORLDCOVER_CLASSES
+
+    _check_statistics(data, statistics)
+    if not (np.array_equal(data.x.values, land_cover.x.values) and np.array_equal(data.y.values, land_cover.y.values)):
+        raise ValueError("land_cover must be on the same grid as the data")
+    codes = land_cover.transpose("y", "x").values.ravel()
+    present = [code for code in WORLDCOVER_CLASSES if (codes == code).any()]
+    if not present:
+        raise ValueError("The land cover grid has no classified cell")
+    labels = np.full(codes.size, -1, dtype=np.int32)
+    for index, code in enumerate(present):
+        labels[codes == code] = index
+    table = _statistics_by_label(data, labels, tuple(WORLDCOVER_CLASSES[code] for code in present), statistics)
+    cells = {WORLDCOVER_CLASSES[code]: int((codes == code).sum()) for code in present}
+    table.insert(2 if "time" in table else 1, "cells", table["zone"].map(cells))
+    return table.rename(columns={"zone": "land_cover"})
+
+
+def _check_statistics(data: xr.DataArray, statistics: Sequence[str]) -> None:
     unknown = [name for name in statistics if name not in ZONAL_STATISTICS]
     if unknown:
         raise ValueError(f"Unknown zonal statistics {unknown}; choose from {ZONAL_STATISTICS}")
     if not {"y", "x"} <= set(data.dims) or not set(data.dims) <= {"time", "y", "x"}:
-        raise ValueError("zonal_statistics expects a (y, x) or (time, y, x) DataArray")
-    labels = zones.labels(data).values.ravel()
+        raise ValueError("Zonal statistics expect a (y, x) or (time, y, x) DataArray")
+
+
+def _statistics_by_label(data: xr.DataArray, labels: np.ndarray, ids: Sequence[str], statistics: Sequence[str]):
+    """One row per label (and time): ``labels`` indexes ``ids`` per flattened cell, -1 outside."""
+
+    import pandas as pd
+
     inside = labels >= 0
     zone_labels = labels[inside]
     steps = list(data.time.values) if "time" in data.dims else [None]
@@ -215,7 +251,7 @@ def zonal_statistics(data: xr.DataArray, zones: ZoneSet, *, statistics: Sequence
         valid = np.isfinite(values)
         frame = pd.DataFrame({"zone": zone_labels[valid], "value": values[valid].astype(np.float64)})
         grouped = frame.groupby("zone")["value"]
-        table = pd.DataFrame(index=pd.RangeIndex(len(zones), name="zone"))
+        table = pd.DataFrame(index=pd.RangeIndex(len(ids), name="zone"))
         for name in statistics:
             if name in quantiles:
                 table[name] = grouped.quantile(quantiles[name])
@@ -226,7 +262,7 @@ def zonal_statistics(data: xr.DataArray, zones: ZoneSet, *, statistics: Sequence
         if "count" in table:
             table["count"] = table["count"].fillna(0).astype(np.int64)
         table = table.reset_index()
-        table["zone"] = [zones.ids[index] for index in table["zone"]]
+        table["zone"] = [ids[index] for index in table["zone"]]
         if step is not None:
             table.insert(1, "time", pd.Timestamp(step))
         frames.append(table)
