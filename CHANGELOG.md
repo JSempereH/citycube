@@ -8,13 +8,26 @@ Detailed evidence for each change (real runs, bugs found) is in
 
 ### Added
 - `DownscaleSpec(intervals=True)`: 90 % prediction intervals per scene, checked
-  against Landsat over eight city-months (90 % mean coverage, about +/-5.5 K).
+  against Landsat over eight city-months (90 % mean coverage, about +/-4.8 K).
 - `scripts/validate_multicity_landsat.py`: models, predictor sets and interval
   coverage against Landsat in several cities.
 - `load_land_cover` (ESA WorldCover 2020/2021) and `land_cover_statistics`:
   temperature or any other grid summarised by type of surface.
 
 ### Fixed
+- `max_products_per_sensor` no longer keeps some tiles of a Sentinel-2 pass and
+  drops the rest, which left dates covering as little as 8 % of the area. Tiles
+  that add nothing to the area are not downloaded, and passes are kept whole.
+- Sentinel-2 clouds, shadows and snow (SCL) are blanked before indices are
+  averaged, fused and used for downscaling; they went in as if they were ground.
+  Maps now have gaps where the matched Sentinel-2 scene was cloudy. Masks are
+  aggregated by majority and `SCL` classes are no longer averaged. With this and
+  the tile fix the eight-city check was repeated: 2.92 K against 2.96 K for the
+  repeated 1 km map (it was 3.04 against 3.11 K, partly on cut Sentinel-2 dates).
+- OpenAQ interpolation: one silent station turned the whole map into NaN while
+  marked valid, and stations beyond `max_distance_m` still weighed in.
+- `s2_composite_method` works in `execute()`; it always failed on the metadata
+  check. The composite serves every scene of the period.
 - Sentinel-1 through SNAP (the default backend) had VV and VH swapped, and with
   them `VH_VV_ratio_dB` and `RVI`; zeros outside the scene counted as measured
   backscatter. Band names and the no-data value now come from SNAP's own

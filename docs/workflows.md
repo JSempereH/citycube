@@ -235,7 +235,9 @@ result.save("output/berlin/result")  # Zarr cubes + request.json + provenance.js
 
 Discovery scans up to 1000 catalogue candidates per sensor and only then
 keeps the best `max_products_per_sensor` (online first, least cloud), so a
-long period is not truncated to its earliest scenes. Every prepared cube is
+long period is not truncated to its earliest scenes. Sentinel-2 tiles that add
+nothing to the area are left out first, and the tiles of one pass are kept or
+dropped together. Every prepared cube is
 sorted chronologically before fusion.
 
 ### Size limits

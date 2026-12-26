@@ -395,11 +395,14 @@ class OpenAQProvider:
                     cell_distances = distances[:, start:stop].copy()
                     cell_distances[~finite_station, :] = np.inf
                     within = cell_distances <= config.max_distance_m
+                    # Too far or silent: out of the average, not only of the count.
+                    cell_distances[~within] = np.inf
                     counts = within.sum(axis=0)
                     order = np.argsort(cell_distances, axis=0, kind="stable")[: config.max_neighbors]
                     nearest_distances = np.take_along_axis(cell_distances, order, axis=0)
-                    nearest_values = station_values[order]
                     selected = np.isfinite(nearest_distances)
+                    # A silent station's NaN would survive its zero weight (0 * NaN).
+                    nearest_values = np.where(selected, station_values[order], 0.0)
                     weights = np.zeros_like(nearest_distances, dtype=float)
                     zero_distance = selected & (nearest_distances == 0)
                     positive_distance = selected & ~zero_distance

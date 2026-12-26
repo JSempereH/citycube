@@ -22,8 +22,8 @@ multi-tenant service (see `platform.md`).
 | Terrain (GLO-30) | Validated on real data | Mexico City run |
 | ERA5, CAMS, OpenAQ | Validated end to end | `scripts/smoke_e2e.py` |
 | Per-scene LST downscaling | Benchmarked on real data | 5 cities x 2 fortnights: ~2.8-3.2 K RMSE against 4.6 K for the no-skill reference (`downscaling.md`); the library stage also runs end to end in the `--full` canary |
-| `local_trees` downscaling (default) | Validated against Landsat, small gain | 8 city-months, 12 scenes: 3.04 K RMSE against 3.11 K for the repeated 1 km map, correlation 0.63 against 0.54 (`../docs/downscaling.md`) |
-| Per-scene prediction intervals | Calibrated against Landsat, Sentinel-3 to 100 m | 90 % target: 90 % mean coverage, 74-99 % by scene, about +/-5.5 K |
+| `local_trees` downscaling (default) | Validated against Landsat, small gain | 8 city-months, 13 scenes: 2.92 K RMSE against 2.96 K for the repeated 1 km map, correlation 0.64 against 0.56 (`../docs/downscaling.md`) |
+| Per-scene prediction intervals | Calibrated against Landsat, Sentinel-3 to 100 m | 90 % target: 90 % mean coverage, 74-95 % by scene, about +/-4.8 K |
 | Landsat sharpening to 30 m (`sharpen_landsat`) | Degradation test only | 13-20 % lower error than interpolation at 180-270 m; no real 30 m thermal measurement to compare with (`../docs/limitations.md`, `../docs/downscaling.md`) |
 | AOI coverage and Sentinel-3 clear-sky probe | Validated on real data | Berlin: kept scenes average 92 % usable cells against 45 % unprobed (notebook 02) |
 | Polygon AOIs and zonal statistics | Validated on real data | Official Berlin district boundaries (notebook 08) |
@@ -49,7 +49,7 @@ synthetic data and mocks; real-data checks are the manual scripts under
   models accept any `target`, but no other variable has a physical
   relation to the optical predictors that has been checked.
 - **Uncertainty intervals are wide and narrowly tested**: per-scene intervals
-  are about +/-5.5 K and measured only for Sentinel-3 to 100 m; pooled
+  are about +/-4.8 K and measured only for Sentinel-3 to 100 m; pooled
   conformal intervals are not calibrated.
 - **The benchmark is small**: five cities, two two-week periods. Cloudy
   seasons (Guadalajara and Lagos in August) gave too few clear daytime

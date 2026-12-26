@@ -11,7 +11,7 @@ import numpy as np
 import xarray as xr
 
 from ..cube import validate_cube, with_variable_crs
-from ..catalog import annotate_aoi_coverage, filter_overpass, select_product_refs
+from ..catalog import annotate_aoi_coverage, drop_redundant_tiles, filter_overpass, select_product_refs
 from ..cache import AssetCache
 from ..config import ClientConfig
 from ..download import CDSEDownloader
@@ -21,6 +21,7 @@ from ..fusion import TemporalMatch, align_features, fusion_quality
 from ..metadata import ensure_compatible_units, validate_variable_contract
 from ..sensors.sentinel3.georeference import grid_l2_lst
 from ..zones import aoi_mask
+from ..sensors.sentinel2 import mask_s2_clouds
 from ..sensors.sentinel5p import grid_s5p
 from ..harmonization.spatial import harmonize_spatial
 from ..sensors.terrain import terrain_predictors, terrain_static
@@ -89,6 +90,8 @@ class AnalysisWorkflow:
             # a product sees: drop slivers before they take a download slot.
             products = annotate_aoi_coverage(products, aoi)
             covering = [p for p in products if p.coverage is None or p.coverage >= self.request.min_aoi_coverage]
+            if sensor == "sentinel2":
+                covering = drop_redundant_tiles(covering, aoi)
             # With a cloud probe, Sentinel-3 gets spare candidates to replace
             # the ones the probe rejects (see Sentinel3Adapter._select_clear).
             sensor_limit = limit * PROBE_CANDIDATE_FACTOR if sensor == "sentinel3" and self.request.min_clear_fraction > 0 else limit
@@ -202,6 +205,8 @@ class AnalysisWorkflow:
                 dataset = grid_l2_lst(dataset, thermal_grid)
             if sensor != "sentinel3" and self.request.predictor_grid is not None:
                 dataset = self._to_grid(dataset, self.request.predictor_grid)
+            if sensor == "sentinel2":
+                dataset = mask_s2_clouds(dataset)
             if dataset.attrs.get("metadata_contract"):
                 validate_variable_contract(dataset)
             prepared[sensor] = dataset
@@ -240,6 +245,13 @@ class AnalysisWorkflow:
             if sensor.startswith("auxiliary_"):
                 feature = feature.rename({name: f"{sensor}_{name}" for name in feature.data_vars})
             feature = harmonize_spatial(target, feature)
+            tolerance = self.request.tolerance_for(sensor)
+            if sensor == "sentinel2":
+                # A coarse cell mostly under cloud would be described by its few clear pixels.
+                feature = mask_s2_clouds(feature)
+                if feature.attrs.get("composite_method"):
+                    # One map stands for the whole period: it serves every scene.
+                    tolerance = max(tolerance, np.abs(target.time.values - feature.time.values[0]).max().astype("timedelta64[s]") + np.timedelta64(1, "s"))
             ensure_compatible_units(merged, feature)
             conflicts = set(feature.data_vars).intersection(merged.data_vars)
             rename = {name: f"{sensor}_{name}" for name in conflicts if name in {"valid_mask", "qa_value"}}
@@ -248,7 +260,7 @@ class AnalysisWorkflow:
             merged = align_features(
                 merged,
                 feature,
-                match=TemporalMatch(self.request.tolerance_for(sensor)),
+                match=TemporalMatch(tolerance),
                 feature_name=sensor,
             )
         merged = fusion_quality(merged)

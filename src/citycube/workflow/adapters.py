@@ -43,7 +43,7 @@ from ..sensors.sentinel1 import (
     read_s1_rtc_cog,
     sentinel1_indices,
 )
-from ..sensors.sentinel2 import Sentinel2Catalog, Sentinel2STACCatalog, compose_s2, read_s2_l2a, read_s2_l2a_cog, sentinel2_indices
+from ..sensors.sentinel2 import Sentinel2Catalog, Sentinel2STACCatalog, compose_s2, mask_s2_clouds, read_s2_l2a, read_s2_l2a_cog, sentinel2_indices
 from ..sensors.sentinel3.catalog import CDSECatalog, ProductQuery
 from ..sensors.sentinel3.georeference import grid_l2_lst
 from ..sensors.sentinel3.processing import apply_quality_mask, to_celsius
@@ -381,6 +381,7 @@ class Sentinel2Adapter:
 
             def read(reference: ProductRef) -> bool:
                 tile = context.subset(self.name, reference, lambda: (read_s2_l2a_cog(reference, grid), []), variant=variant, compress=True)
+                tile = mask_s2_clouds(tile)
                 # Mosaic as tiles arrive: memory holds one map per date, not every tile.
                 with lock:
                     timestamp = np.datetime64(tile.time.values[0], "ns")
@@ -397,13 +398,18 @@ class Sentinel2Adapter:
                     return read_s2_l2a(archive, aoi=request.aoi), [archive]
                 return context.subset(self.name, reference, build)
 
-            datasets = [sentinel2_indices(dataset) for dataset in context.map_products(self.name, references, safe_subset)]
+            # Clouds go before the bands are averaged onto the grid.
+            datasets = [sentinel2_indices(mask_s2_clouds(dataset)) for dataset in context.map_products(self.name, references, safe_subset)]
             if request.predictor_grid is not None:
                 datasets = [to_grid(dataset, request.predictor_grid) for dataset in datasets]
             datasets = mosaic_temporal_tiles(datasets)
         combined = concat_time(datasets)
         if request.s2_composite_method:
-            return compose_s2(combined, method=request.s2_composite_method, min_observations=request.s2_min_observations)
+            composite = compose_s2(combined, method=request.s2_composite_method, min_observations=request.s2_min_observations)
+            # The composite stands for the whole period; it is dated at its
+            # middle acquisition because every cube of a run has a time axis.
+            middle = combined.time.values[combined.sizes["time"] // 2]
+            return composite.expand_dims(time=[middle])
         return combined
 
 

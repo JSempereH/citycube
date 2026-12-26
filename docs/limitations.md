@@ -17,7 +17,8 @@ What to know before relying on a result.
   differences within a city across years rather than absolute values.
 - **Clouds remove data, nothing fills it.** A cloudy cell is empty, and a
   cloudy summer gives few usable passes (Guadalajara and Lagos in August gave
-  too few to evaluate).
+  too few to evaluate). Downscaled maps also have gaps where the matched
+  Sentinel-2 scene was cloudy, even if Sentinel-3 saw the ground.
 - **A satellite column is not a surface concentration.** Sentinel-5P and CAMS
   measure the whole atmosphere; any conversion to ground level is a separate,
   explicit and labelled estimate.
@@ -28,8 +29,8 @@ What to know before relying on a result.
 ## Downscaling
 
 - Against Landsat over eight city-months, the 100 m map had a higher
-  correlation than the repeated 1 km value (0.63 against 0.54) but only a
-  slightly lower error (3.04 against 3.11 K). Trust where it says it is
+  correlation than the repeated 1 km value (0.64 against 0.56) but only a
+  slightly lower error (2.92 against 2.96 K). Trust where it says it is
   hotter more than by how much.
 - Sharpened Landsat at 30 m cannot be checked against a real 30 m thermal
   measurement; the degradation test shows it adds correct detail at 180 to
@@ -37,7 +38,7 @@ What to know before relying on a result.
 - The 100 m maps inherit the timing of Sentinel-3 (about 10:00 local time by
   day) and the quality of the matched Sentinel-2 image.
 - Per-scene prediction intervals (`DownscaleSpec(intervals=True)`) are wide,
-  typically plus or minus 5.5 K for 90 %, and have only been measured for
+  typically plus or minus 4.8 K for 90 %, and have only been measured for
   Sentinel-3 to 100 m with `local_trees`. Pooled conformal intervals
   (`fit_conformal_downscaler`) are not calibrated.
 

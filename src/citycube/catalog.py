@@ -68,7 +68,13 @@ def select_product_refs(
     limit: int | None = None,
     max_cloud_cover: float | None = None,
 ) -> list[ProductRef]:
-    """Rank products by usable quality with deterministic tie breakers."""
+    """Rank products by usable quality with deterministic tie breakers.
+
+    ``limit`` counts products, but tiles of one pass (same start time) are
+    kept or left out together: cutting a pass leaves a date that covers only
+    part of the AOI. Passes that do not fit in what is left of the limit are
+    passed over. Only when the limit is smaller than every pass is one cut.
+    """
 
     if limit is not None and limit < 1:
         raise ValueError("limit must be positive")
@@ -78,9 +84,18 @@ def select_product_refs(
     if limit is not None and len(selected) > limit and selected and all(product.cloud_cover is None for product in selected):
         # Nothing ranks these products (radar, Sentinel-5P): sample the whole
         # period evenly instead of keeping its first days.
-        return spread_in_time(selected, limit)
-    selected.sort(
-        key=lambda product: (
+        passes = _group_passes(selected)
+        if len(passes) == len(selected):
+            return spread_in_time(selected, limit)
+        first_tiles = [tiles[0] for tiles in passes.values()]
+        for count in range(min(limit, len(passes)), 0, -1):
+            kept = [tile for first in spread_in_time(first_tiles, count) for tile in passes[_pass_key(first)]]
+            if len(kept) <= limit:
+                return kept
+        return kept[:limit]
+
+    def rank(product: ProductRef) -> tuple:
+        return (
             not bool(product.online),
             product.cloud_cover is None,
             product.cloud_cover if product.cloud_cover is not None else float("inf"),
@@ -88,8 +103,79 @@ def select_product_refs(
             product.start_datetime or "",
             product.product_id,
         )
-    )
-    return selected[:limit] if limit is not None else selected
+
+    selected.sort(key=rank)
+    if limit is None or len(selected) <= limit:
+        return selected
+
+    def rank_pass(tiles: list[ProductRef]) -> tuple:
+        clouds = [tile.cloud_cover for tile in tiles if tile.cloud_cover is not None]
+        return (
+            not all(tile.online for tile in tiles),
+            not clouds,
+            sum(clouds) / len(clouds) if clouds else float("inf"),
+            *rank(tiles[0])[3:],
+        )
+
+    ranked = sorted(_group_passes(selected).values(), key=rank_pass)
+    chosen: list[ProductRef] = []
+    for tiles in ranked:
+        if len(chosen) + len(tiles) <= limit:
+            chosen.extend(tiles)
+    return chosen or ranked[0][:limit]
+
+
+def _pass_key(product: ProductRef) -> str:
+    return product.start_datetime or product.product_id
+
+
+def _group_passes(products: Iterable[ProductRef]) -> dict[str, list[ProductRef]]:
+    """Products by pass: tiles cut from one acquisition share its start time."""
+
+    passes: dict[str, list[ProductRef]] = {}
+    for product in products:
+        passes.setdefault(_pass_key(product), []).append(product)
+    return passes
+
+
+def drop_redundant_tiles(products: Iterable[ProductRef], aoi: AOI, *, min_gain: float = 0.001) -> list[ProductRef]:
+    """Keep, for each pass, only the tiles needed to cover what it sees of the AOI.
+
+    Sentinel-2 tiles overlap by 10 km and are repeated in both UTM zones at a
+    zone edge, so a city is often whole inside each of up to four tiles with
+    the same pixels. Tiles are taken by how much of the AOI they add, until
+    the next one would add less than ``min_gain`` of it. Passes with a tile
+    without a footprint are kept whole.
+    """
+
+    import shapely
+    from shapely.geometry import shape
+
+    area = aoi.shape()
+    products = list(products)
+    kept: set[int] = set()
+    for tiles in _group_passes(products).values():
+        geometries = [footprint(tile) for tile in tiles]
+        if len(tiles) == 1 or any(geometry is None for geometry in geometries):
+            kept.update(id(tile) for tile in tiles)
+            continue
+        try:
+            parts = [shapely.make_valid(shape(geometry)).intersection(area) for geometry in geometries]
+        except (ValueError, TypeError, shapely.errors.GEOSException):
+            kept.update(id(tile) for tile in tiles)
+            continue
+        candidates = sorted(zip(tiles, parts), key=lambda pair: (not bool(pair[0].online), pair[0].name))
+        covered = shapely.Polygon()
+        while candidates:
+            gains = [part.difference(covered).area / area.area for _, part in candidates]
+            # Gains equal but for rounding are ties, settled by the order above.
+            best = max(range(len(gains)), key=lambda index: (round(gains[index], 6), -index))
+            if gains[best] < min_gain:
+                break
+            tile, part = candidates.pop(best)
+            covered = covered.union(part)
+            kept.add(id(tile))
+    return [product for product in products if id(product) in kept]
 
 
 def local_solar_hour(timestamp: str, longitude: float) -> float:

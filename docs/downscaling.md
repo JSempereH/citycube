@@ -99,26 +99,26 @@ than the detail adds. Two passes over one city are a small sample.
 ![Landsat against the downscaled map, same morning](assets/figures/04_landsat_validation.png)
 
 **Eight city-months.** The same check over Berlin (April and August), Madrid,
-Athens, Warsaw, Guadalajara, Mexico City and Nairobi, 12 same-morning Landsat
+Athens, Warsaw, Guadalajara, Mexico City and Nairobi, 13 same-morning Landsat
 scenes, `local_trees` + atpk
 (`scripts/validate_multicity_landsat.py`):
 
 | Against Landsat at 100 m | Downscaled | 1 km repeated |
 |---|---|---|
-| RMSE, mean of the eight cases | 3.04 K | 3.11 K |
-| RMSE after removing each map's mean | 2.66 K | 2.74 K |
-| Correlation, mean of the 12 scenes | 0.63 | 0.54 |
+| RMSE, mean of the eight cases | 2.92 K | 2.96 K |
+| RMSE after removing each map's mean | 2.55 K | 2.60 K |
+| Correlation, mean of the 13 scenes | 0.64 | 0.56 |
 
-The 100 m map places warm and cool areas better (higher correlation on 11 of
-12 scenes), but its error is only slightly lower than that of repeating the
-1 km value (lower in 7 of 8 cases). Read it as a better picture of where it is
+The 100 m map places warm and cool areas better (higher correlation on
+all 13 scenes), but its error is only slightly lower than that of repeating the
+1 km value (lower in 6 of 8 cases; higher in Berlin in April and Guadalajara). Read it as a better picture of where it is
 hotter, not as a much more accurate temperature.
 
 Which predictors to use made no real difference for `local_trees` (mean
-blocked-holdout RMSE at 1 km: indices 1.93 K, raw bands 1.92 K, both
-1.91 K), so the default stays. Do not give the linear model indices and bands
-together: they are nearly collinear and one case reached 8.1 K against
-Landsat.
+blocked-holdout RMSE at 1 km: indices 1.97 K, raw bands 1.93 K, both
+1.93 K), so the default stays. Do not give the linear model indices and bands
+together: they are nearly collinear, and in an earlier run one case reached
+8.1 K against Landsat.
 
 ## Prediction intervals
 
@@ -133,9 +133,9 @@ refitted with half of a 5 km checkerboard hidden, then the other half; the
 the 100 m grid.
 
 Checked against Landsat on the eight city-months above, the intervals covered
-90 % of cells on average and 74 to 99 % scene by scene. They are wide: a
-median of plus or minus 5.5 K (2.8 to 9.0 K). The factor 1.7 was fitted on
-those same scenes; fitted on seven cities and tested on the eighth, mean
+90 % of cells on average and 74 to 95 % scene by scene. They are wide: a
+median of plus or minus 4.8 K (2.9 to 7.0 K). The factor 1.7 was fitted on
+an earlier run over the same cities; there, fitted on seven cities and tested on the eighth, mean
 coverage was 89 %. It has only been measured for Sentinel-3 to 100 m with
 `local_trees`.
 

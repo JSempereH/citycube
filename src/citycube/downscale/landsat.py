@@ -60,6 +60,9 @@ def match_sentinel2(landsat_times: np.ndarray, sentinel2: xr.Dataset, *, max_gap
     candidates = sentinel2.time.values
     valid = sentinel2["NDVI"].notnull().mean(["y", "x"]).values if "NDVI" in sentinel2 else np.ones(candidates.size)
     usable = candidates[valid >= min_valid]
+    if sentinel2.attrs.get("composite_method"):
+        # One map for the whole period: how far its nominal date is means nothing.
+        return np.full(len(landsat_times), usable[0] if usable.size else np.datetime64("NaT", "ns"), dtype="datetime64[ns]")
     matched = np.full(len(landsat_times), np.datetime64("NaT", "ns"))
     for index, time in enumerate(np.asarray(landsat_times, dtype="datetime64[ns]")):
         if usable.size == 0:

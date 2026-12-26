@@ -382,10 +382,27 @@ def scl_valid_mask(scl: xr.DataArray) -> xr.DataArray:
     """Return the standard clear-land/water mask from SCL classes."""
 
     invalid = (0, 1, 2, 3, 8, 9, 10, 11)
-    mask = xr.ones_like(scl, dtype=bool)
+    mask = scl.notnull()
     for value in invalid:
         mask &= scl != value
     return mask.rename("valid_mask")
+
+
+def mask_s2_clouds(dataset: xr.Dataset) -> xr.Dataset:
+    """Blank reflectances and indices where ``valid_mask`` is false (cloud, shadow, snow, no data).
+
+    ``SCL``, the mask and the observation count are kept. Without a
+    ``valid_mask`` (Level-1C) the dataset is returned unchanged.
+    """
+
+    if "valid_mask" not in dataset:
+        return dataset
+    valid = dataset["valid_mask"].fillna(0).astype(bool)
+    kept = {"valid_mask", "SCL", "clear_observation_count"}
+    return dataset.assign({
+        name: value.where(valid) for name, value in dataset.data_vars.items()
+        if name not in kept and value.dtype.kind == "f" and {"y", "x"} <= set(value.dims)
+    })
 
 
 def sentinel2_indices(dataset: xr.Dataset) -> xr.Dataset:
@@ -461,7 +478,7 @@ def compose_s2(
         if name in {"valid_mask", "SCL"} or value.dtype.kind not in "fiu":
             continue
         masked = value.where(valid)
-        variables[name] = getattr(masked, method)(dim="time", skipna=True)
+        variables[name] = getattr(masked, method)(dim="time", skipna=True).assign_attrs({**value.attrs, "aggregation_method": f"temporal_{method}"})
     count = valid.sum(dim="time")
     result = xr.Dataset(variables)
     result["clear_observation_count"] = count

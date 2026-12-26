@@ -21,9 +21,12 @@ class SpatialResamplingPolicy:
         explicit = (self.methods or {}).get(name)
         if explicit:
             return explicit
-        if categorical or name.endswith("mask") or name.endswith("flags"):
+        finer = source_resolution < target_resolution
+        if categorical and finer:
+            return "majority"
+        if name == "SCL" or categorical or name.endswith("mask") or name.endswith("flags"):
             return "nearest"
-        return "mean" if source_resolution < target_resolution else "nearest"
+        return "mean" if finer else "nearest"
 
 
 def _restore_boolean(source_dtype: np.dtype, regridded: xr.DataArray) -> xr.DataArray:
@@ -103,9 +106,13 @@ def harmonize_spatial(
             if not {"time", "y", "x"}.issubset(value.dims):
                 continue
             method = policy.for_variable(name, source_resolution=source_resolution, target_resolution=target_resolution, categorical=value.dtype.kind == "b")
-            if method == "mean" and source_resolution < target_resolution:
+            if method in {"mean", "majority"} and source_resolution < target_resolution:
                 from ..downscale import reaggregate_to_target
-                result[name] = reaggregate_to_target(value, template)
+                if method == "majority":
+                    share = reaggregate_to_target(value.astype(np.float32), template)
+                    result[name] = (share >= 0.5).assign_attrs(value.attrs)
+                else:
+                    result[name] = reaggregate_to_target(value, template)
             else:
                 # Bound the nearest-neighbour search to half a source cell per
                 # axis so target cells outside the source footprint become
@@ -139,7 +146,7 @@ def harmonize_spatial(
         target_dx, target_dy = _spacing(target)
         source_transform = from_origin(float(source.x.values.min() - dx / 2), float(source.y.values.max() + dy / 2), dx, dy)
         target_transform = from_origin(float(target.x.values.min() - target_dx / 2), float(target.y.values.max() + target_dy / 2), target_dx, target_dy)
-        resampling = {"nearest": Resampling.nearest, "mean": Resampling.average}.get(method, Resampling.bilinear)
+        resampling = {"nearest": Resampling.nearest, "mean": Resampling.average, "majority": Resampling.average}.get(method, Resampling.bilinear)
         shape = (target.y.size, target.x.size)
 
         def warp(values: np.ndarray) -> np.ndarray:
@@ -177,5 +184,6 @@ def harmonize_spatial(
     for name, value in source.data_vars.items():
         if set(("time", "y", "x")).issubset(value.dims):
             method = policy.for_variable(name, source_resolution=source_resolution, target_resolution=target_size, categorical=value.dtype.kind == "b")
-            result[name] = _restore_boolean(value.dtype, transform(value, method=method))
+            warped = transform(value, method=method)
+            result[name] = (warped >= 0.5).assign_attrs(value.attrs) if method == "majority" else _restore_boolean(value.dtype, warped)
     return result
